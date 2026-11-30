@@ -7,6 +7,14 @@
     <xacro:property name="chassis_width" value="0.24"/>
     <xacro:property name="layer1_height" value="0.02"/>
 
+    <!-- Giá đỡ tay máy nối dài phía trước giữa tâm Tầng 1: dài +7cm (0.07m), rộng 10cm (0.10m) -->
+    <xacro:property name="arm_mount_len" value="0.07"/>
+    <xacro:property name="arm_mount_width" value="0.10"/>
+    <!-- Khung Camera Astra Pro nhô tiếp +4cm từ mép ngoài giá đỡ: sâu 4cm (0.04m), ngang 17cm (0.17m), cao 3cm (0.03m) -->
+    <xacro:property name="cam_mount_len" value="0.04"/>
+    <xacro:property name="cam_box_width" value="0.17"/>
+    <xacro:property name="cam_box_height" value="0.03"/>
+
     <!-- Tầng 2: Dài 20cm (0.20m), Rộng 24cm (0.24m), Cao thêm 8cm (0.08m) tính từ Tầng 1,
          lùi sát về phía đuôi xe (mép sau Tầng 2 trùng với mép đuôi Tầng 1 tại x = -0.15m) -->
     <xacro:property name="layer2_length" value="0.20"/>
@@ -123,6 +131,24 @@
             <material name="white"/>
         </visual>
 
+        <!-- Giá đỡ cánh tay nối dài phía trước (+7cm x 10cm, x: +0.15 -> +0.22m) -->
+        <visual>
+            <origin xyz="${chassis_length/2 + arm_mount_len/2} 0 0" rpy="0 0 0"/>
+            <geometry>
+                <box size="${arm_mount_len} ${arm_mount_width} ${layer1_height}"/>
+            </geometry>
+            <material name="grey"/>
+        </visual>
+
+        <!-- Khung Camera Astra Pro nhô tiếp +4cm trước giá đỡ (sâu 4cm, ngang 17cm, cao 3cm, x: +0.22 -> +0.26m) -->
+        <visual>
+            <origin xyz="${chassis_length/2 + arm_mount_len + cam_mount_len/2} 0 ${cam_box_height/2 - layer1_height/2}" rpy="0 0 0"/>
+            <geometry>
+                <box size="${cam_mount_len} ${cam_box_width} ${cam_box_height}"/>
+            </geometry>
+            <material name="black"/>
+        </visual>
+
         <!-- Khung va chạm bao toàn bộ khối 2 tầng (cao 10cm) -->
         <collision>
             <origin xyz="0 0 ${layer2_elevation/2}" rpy="0 0 0"/>
@@ -200,6 +226,11 @@
     <xacro:mecanum_wheel prefix="rear_left"   x_reflect="-1" y_reflect="1"  fdir1="1 1 0" />
 
     <!-- ================= NHÚNG CÁC FILE MỞ RỘNG ================= -->
+    <xacro:arg name="show_arm" default="false"/>
+    <xacro:if value="$(arg show_arm)">
+        <xacro:include filename="$(find mecanum_description)/urdf/arm_4dof.xacro" />
+    </xacro:if>
+
     <xacro:include filename="$(find mecanum_description)/urdf/ros2_control.xacro" />
     <xacro:include filename="$(find mecanum_description)/urdf/lidar.xacro" />
     <xacro:include filename="$(find mecanum_description)/urdf/imu.xacro" />

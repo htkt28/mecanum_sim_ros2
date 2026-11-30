@@ -14,11 +14,22 @@ install(DIRECTORY
   rviz
   worlds
   maps
+  models
   DESTINATION share/${PROJECT_NAME}
 )
 
 install(PROGRAMS
   scripts/esp32_bridge.py
+  scripts/lidar_scan_filter.py
+  scripts/astra_object_detector.py
+  scripts/astra_object_follower.py
+  scripts/astra_person_tracker.py
+  scripts/astra_dataset_collector.py
+  scripts/local_yolo_labeler.py
+  scripts/train_custom_yolo.py
+  scripts/astra_yolo_object_tracker.py
+  scripts/astra_box_arm_picker.py
+  scripts/find_pi5.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

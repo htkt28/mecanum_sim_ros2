@@ -16,6 +16,8 @@
   <exec_depend>joint_state_publisher_gui</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>rviz2</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
 
   <!-- Mô phỏng Gazebo Harmonic & ROS 2 Control -->
   <exec_depend>ros_gz_sim</exec_depend>

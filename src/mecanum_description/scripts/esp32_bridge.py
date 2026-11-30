@@ -2,6 +2,8 @@
 """ROS 2 Serial Bridge Node connecting Raspberry Pi 5 to ESP32 Mecanum + MPU6050 controller."""
 
 import math
+import os
+import termios
 import time
 
 from geometry_msgs.msg import Quaternion, Twist
@@ -9,7 +11,7 @@ from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, JointState
-import serial
+from std_msgs.msg import Float32MultiArray, String
 
 
 def yaw_to_quaternion(yaw: float) -> Quaternion:
@@ -48,8 +50,16 @@ class Esp32MecanumBridge(Node):
         self.joint_pub = self.create_publisher(JointState, '/joint_states', 20)
 
         self.cmd_sub = self.create_subscription(Twist, '/cmd_vel', self.cmd_vel_callback, 10)
+        self.arm_joints_sub = self.create_subscription(
+            Float32MultiArray, '/arm/joint_targets', self.arm_joints_callback, 10
+        )
+        self.arm_cmd_sub = self.create_subscription(
+            String, '/arm/cmd', self.arm_cmd_callback, 10
+        )
 
         self.ser = None
+        self.ser_fd: int | None = None
+        self.rx_buf = b''
         self.last_reconnect_attempt = 0.0
 
         self.x = 0.0
@@ -70,33 +80,72 @@ class Esp32MecanumBridge(Node):
             'rear_left_wheel_joint',
             'rear_right_wheel_joint',
         ]
+        self.arm_joints = [
+            'arm_ch0_joint',
+            'arm_ch3_joint',
+            'arm_ch7_joint',
+            'arm_ch11_joint',
+            'arm_ch15_joint',
+        ]
+        self.arm_pos_rad = [
+            math.radians(170.0),
+            math.radians(0.0),
+            math.radians(180.0),
+            math.radians(0.0),
+            math.radians(90.0),
+        ]
 
         self.connect_serial()
         # Vòng lặp đọc Telemetry 100 Hz và gửi giữ nhịp lệnh /cmd_vel 20 Hz
         self.read_timer = self.create_timer(0.01, self.read_serial_loop)
         self.cmd_timer = self.create_timer(0.05, self.send_cmd_keepalive)
 
+    def _close_fd(self) -> None:
+        """Close raw POSIX serial fd without toggling DTR/RTS."""
+        if self.ser_fd is not None:
+            try:
+                os.close(self.ser_fd)
+            except Exception:
+                pass
+            self.ser_fd = None
+
     def connect_serial(self) -> None:
-        """Attempt to open the USB serial connection to the ESP32."""
+        """Open USB serial link to ESP32 via TCSANOW/-HUPCL (no reset, no CP210X_PURGE)."""
         now = time.monotonic()
         if now - self.last_reconnect_attempt < 2.0:
             return
         self.last_reconnect_attempt = now
         try:
-            ser = serial.Serial()
-            ser.port = self.port_name
-            ser.baudrate = self.baudrate
-            ser.timeout = 0.005
-            ser.dtr = False
-            ser.rts = False
-            ser.open()
-            ser.reset_input_buffer()
-            self.ser = ser
+            fd = os.open(self.port_name, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            baud_map = {
+                9600: termios.B9600,
+                57600: termios.B57600,
+                115200: termios.B115200,
+                230400: termios.B230400,
+            }
+            b_const = baud_map.get(self.baudrate, termios.B115200)
+            attrs = termios.tcgetattr(fd)
+            attrs[0] = 0
+            attrs[1] = 0
+            attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL | b_const
+            attrs[3] = 0
+            attrs[4] = b_const
+            attrs[5] = b_const
+            attrs[6][termios.VMIN] = 0
+            attrs[6][termios.VTIME] = 0
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            try:
+                while os.read(fd, 4096):
+                    pass
+            except BlockingIOError:
+                pass
+            self.ser_fd = fd
+            self.rx_buf = b''
             self.get_logger().info(
-                f'Connected to ESP32 on {self.port_name} @ {self.baudrate} baud'
+                f'Connected to ESP32 on {self.port_name} @ {self.baudrate} baud (no-reset)'
             )
-        except serial.SerialException as exc:
-            self.ser = None
+        except OSError as exc:
+            self.ser_fd = None
             self.get_logger().warn(
                 f'Waiting for ESP32 on {self.port_name}: {exc}',
                 throttle_duration_sec=5.0,
@@ -104,17 +153,13 @@ class Esp32MecanumBridge(Node):
 
     def write_line(self, text: str) -> None:
         """Write an ASCII command line safely to the ESP32 serial port."""
-        if self.ser is None or not self.ser.is_open:
+        if self.ser_fd is None:
             return
         try:
-            self.ser.write(text.encode('ascii'))
-        except serial.SerialException as exc:
+            os.write(self.ser_fd, text.encode('ascii'))
+        except OSError as exc:
             self.get_logger().error(f'ESP32 serial write error: {exc}')
-            try:
-                self.ser.close()
-            except Exception:
-                pass
-            self.ser = None
+            self._close_fd()
 
     def cmd_vel_callback(self, msg: Twist) -> None:
         """Forward incoming /cmd_vel Twist immediately to ESP32."""
@@ -125,6 +170,28 @@ class Esp32MecanumBridge(Node):
         self.last_cmd_msg_time = time.monotonic()
         self.cmd_active = (abs(vx) > 1e-4 or abs(vy) > 1e-4 or abs(wz) > 1e-4)
         self.write_line(f'V,{vx:.3f},{vy:.3f},{wz:.3f}\n')
+
+    def arm_joints_callback(self, msg: Float32MultiArray) -> None:
+        """Forward 5-joint target angles [ch0, ch3, ch7, ch11, ch15] (deg) to ESP32 PCA9685."""
+        if len(msg.data) >= 5:
+            a0, a3, a7, a11, a15 = [float(v) for v in msg.data[:5]]
+            a15 = max(35.0, min(180.0, a15))
+            self.arm_pos_rad = [math.radians(v) for v in (a0, a3, a7, a11, a15)]
+            self.write_line(f'A,{a0:.2f},{a3:.2f},{a7:.2f},{a11:.2f},{a15:.2f}\n')
+
+    def arm_cmd_callback(self, msg: String) -> None:
+        """Forward high-level arm command (home, grip, open, relax) to ESP32."""
+        cmd = msg.data.strip().lower()
+        mapping = {
+            'home1': '1\n',
+            'home': 'H\n',
+            'home2': '2\n',
+            'grip': 'G\n',
+            'open': 'O\n',
+            'relax': 'S\n',
+        }
+        if cmd in mapping:
+            self.write_line(mapping[cmd])
 
     def send_cmd_keepalive(self) -> None:
         """Stop motors cleanly if /cmd_vel times out."""
@@ -141,25 +208,30 @@ class Esp32MecanumBridge(Node):
 
     def read_serial_loop(self) -> None:
         """Read and parse all pending telemetry lines from the ESP32."""
-        if self.ser is None or not self.ser.is_open:
+        if self.ser_fd is None:
             self.connect_serial()
             return
 
         try:
-            while self.ser.in_waiting > 0:
-                raw = self.ser.readline()
-                if not raw:
+            while True:
+                chunk = os.read(self.ser_fd, 8192)
+                if not chunk:
                     break
-                line = raw.decode('ascii', errors='ignore').strip()
-                if line:
-                    self.handle_line(line)
-        except serial.SerialException as exc:
+                self.rx_buf += chunk
+                if len(self.rx_buf) > 16384:
+                    self.rx_buf = self.rx_buf[-4096:]
+        except BlockingIOError:
+            pass
+        except OSError as exc:
             self.get_logger().error(f'ESP32 serial read error: {exc}')
-            try:
-                self.ser.close()
-            except Exception:
-                pass
-            self.ser = None
+            self._close_fd()
+            return
+
+        while b'\n' in self.rx_buf:
+            raw, self.rx_buf = self.rx_buf.split(b'\n', 1)
+            line = raw.decode('ascii', errors='ignore').strip()
+            if line:
+                self.handle_line(line)
 
     def handle_line(self, line: str) -> None:
         """Parse a telemetry frame D,vx,vy,wz,yaw,gz,ax,ay,az,fl,fr,rl,rr."""
@@ -264,11 +336,11 @@ class Esp32MecanumBridge(Node):
         imu.linear_acceleration_covariance[8] = 0.05
         self.imu_pub.publish(imu)
 
-        # 3. Xuất /joint_states góc quay thực của 4 bánh xe
+        # 3. Xuất /joint_states góc quay thực của 4 bánh xe + 5 khớp tay máy
         js = JointState()
         js.header.stamp = now_msg
-        js.name = self.wheel_joints
-        js.position = [pos_fl, pos_fr, pos_rl, pos_rr]
+        js.name = self.wheel_joints + self.arm_joints
+        js.position = [pos_fl, pos_fr, pos_rl, pos_rr] + self.arm_pos_rad
         self.joint_pub.publish(js)
 
 
@@ -281,6 +353,7 @@ def main(args=None) -> None:
     except KeyboardInterrupt:
         node.write_line('V,0.000,0.000,0.000\n')
     finally:
+        node._close_fd()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

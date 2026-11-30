@@ -169,5 +169,20 @@ Nhấn `Ctrl + C` dừng các node, sau đó gõ `sudo poweroff` trên SSH của
 
 ---
 
+## 🦾 Thị Giác Máy Tính AI & Tay Máy Gắp Vật 4-DOF (`Orbbec Astra Pro` + `YOLO11n` + `PCA9685`)
+
+Dự án tích hợp 3 phương án độc lập sử dụng camera RGB-D **Orbbec Astra Pro**, mô hình tự huấn luyện **`custom_objects.onnx` (`YOLO11n`, `mAP@0.5 = 99.29%`)** và tay máy **4-DOF `RRRR` + Kẹp gắp** điều khiển qua mạch **PCA9685 (`SDA=21, SCL=27`, `200 Hz` S-Curve)**:
+
+* **Phương án 1 — Bám theo Người (`person_follower.launch.py`):** Nhận diện dáng người + định danh khuôn mặt SFace + Re-ID OSNet + điều khiển trượt đa hướng 3 bậc tự do có khiên LiDAR 360°.
+* **Phương án 2 — Bám theo Khối Hộp Màu Tự Huấn Luyện (`custom_object_follower.launch.py`):** Nhận diện 4 lớp hộp màu (`hop_do`, `hop_vang`, `hop_xanh_la`, `hop_xanh_bien`), khóa mục tiêu bằng Click chuột hoặc chuyển động 3D (`AutoMotion`), kết hợp bám đa hướng Mecanum.
+* **Phương án 3 — Tay Máy 4-DOF Tự Vươn & Gắp Hộp Trên Raspberry Pi 5 (`box_arm_picker.launch.py`):**
+  * **Cơ chế khởi động kép an toàn (`HOME 1` → `HOME 2`):** Băm xung luân phiên từng servo lên **`HOME 1` (`{90°, 90°, 90°, 90°, 90°}`)** → sau đó xoay `CH0 → 170°` ra mép ngoài rồi gập tuần tự `CH11 → 0°`, `CH7 → 180°`, `CH3 → 0°` về **`HOME 2` (Hình Vuông bên hông xe)** trong khi giữ nguyên trạng thái kẹp `CH15`.
+  * **Động học ngược giải tích 4-DOF (`Elbow-Up`) + Khiên chống va chạm 3D:** Tự động định vị hộp `4 × 4 cm` trên sàn (`cam_pitch_deg = 27.0°`), vươn lơ lửng theo hộp và gắp thu gọn về `HOME 2`; hỗ trợ xem HUD và điều khiển phím nóng từ xa trên Laptop (`camera_mode:=pi_viewer`).
+  * **Đồng bộ & nạp nhanh sang Pi 5:** `bash ~/mecanum_sim_ws/deploy_pi5_arm.sh`
+
+---
+
 ## 📖 Tài liệu Thuật toán Chi tiết
-Xem đầy đủ cơ sở toán học của các thuật toán điều khiển, hợp nhất cảm biến và triển khai phần cứng tại **[`BAO_CAO_QUY_TRINH_VA_THUAT_TOAN_MECANUM.txt`](./BAO_CAO_QUY_TRINH_VA_THUAT_TOAN_MECANUM.txt)**.
+* **[`BAO_CAO_QUY_TRINH_VA_THUAT_TOAN_MECANUM.txt`](./BAO_CAO_QUY_TRINH_VA_THUAT_TOAN_MECANUM.txt)** — Thuyết minh toán học điều khiển Mecanum, EKF, ZUPT IMU, SLAM & Nav2.
+* **[`TAI_LIEU_HUAN_LUYEN_MO_HINH_AI_YOLO.md`](./TAI_LIEU_HUAN_LUYEN_MO_HINH_AI_YOLO.md)** — Quy trình thu thập dữ liệu, gán nhãn và huấn luyện mô hình `YOLO11n` nhận diện hộp màu.
+* **[`PHUONG_AN_TAY_MAY_GAP_VAT_MECANUM.md`](./PHUONG_AN_TAY_MAY_GAP_VAT_MECANUM.md)** — Thiết kế cơ khí, bảng tham số DH, phương trình Động học ngược 4-DOF và quy trình an toàn `HOME 1 → HOME 2`.

@@ -1,0 +1,203 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+    <!-- =========================================================================
+         MÔ HÌNH 3D CÁNH TAY ROBOT 4-DOF RRRR + KẸP GẮP (KHỚP 100% THỰC TẾ)
+         - Kích thước đo thực tế: l1 = 9cm, a1 = 2cm, l2 = 12cm, l3 = 12cm, l4 = 10cm
+         - Lắp đặt trên giá đỡ nối dài +7x10cm ở đầu Tầng 1 (x_chassis = +0.170m)
+         - Quy ước góc khớp chuẩn 1-1 với Servo PCA9685 (rad = deg * pi / 180):
+           * (CH3=90°, CH7=90°, CH11=90°) -> 1 đường thẳng đứng hướng thẳng lên trên
+           * Home {CH0=170°, CH3=0°, CH7=180°, CH11=0°, CH15=90°}:
+             + CH3 = 0°   : Khâu Vai nằm ngang hướng ra ngoài (+r)
+             + CH7 = 180° : Khâu Khuỷu chúc thẳng đứng vuông góc xuống dưới (-Z)
+             + CH11 = 0°  : Cổ tay + Tay kẹp gập vuông góc hướng vào trong thân xe (-r),
+                            tạo thành 1 HÌNH VUÔNG gọn bên hông trái (có thể quay ngửa lên / xoay xuống!)
+             + CH15       : Đóng / mở đối xứng 2 ngón kẹp trắng (35° đóng gắp, 90° mở hết cỡ)
+         ========================================================================= -->
+
+    <material name="arm_red">
+        <color rgba="0.86 0.18 0.14 1.0"/>
+    </material>
+
+    <!-- 1. Trụ đế cố định bắt vít lên giá đỡ nối dài 7x10cm (O_0 tại x = +0.170m trên mặt Tầng 1) -->
+    <joint name="arm_base_joint" type="fixed">
+        <parent link="chassis"/>
+        <child link="arm_base_link"/>
+        <origin xyz="0.170 0 ${layer1_height/2}" rpy="0 0 0"/>
+    </joint>
+
+    <link name="arm_base_link">
+        <visual>
+            <origin xyz="0 0 0.004" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.050" length="0.008"/>
+            </geometry>
+            <material name="grey"/>
+        </visual>
+        <visual>
+            <origin xyz="0 0 0.028" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.045" length="0.048"/>
+            </geometry>
+            <material name="grey"/>
+        </visual>
+    </link>
+
+    <!-- 2. CH0 - Đế xoay (0..180°: 0° = -Y Phải, 90° = +X Trước, 180° = +Y Trái) -->
+    <joint name="arm_ch0_joint" type="revolute">
+        <parent link="arm_base_link"/>
+        <child link="arm_turntable_link"/>
+        <origin xyz="0 0 0" rpy="0 0 ${-pi/2}"/>
+        <axis xyz="0 0 1"/>
+        <limit lower="0.0" upper="${pi}" effort="3.0" velocity="1.0"/>
+    </joint>
+
+    <link name="arm_turntable_link">
+        <visual>
+            <origin xyz="0 0 0.062" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.044" length="0.020"/>
+            </geometry>
+            <material name="arm_red"/>
+        </visual>
+        <visual>
+            <origin xyz="0.015 0 0.080" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.036 0.044 0.032"/>
+            </geometry>
+            <material name="arm_red"/>
+        </visual>
+    </link>
+
+    <!-- 3. CH3 - Khớp Vai tại (a1 = +2cm, z = l1 = +9cm): 0° ngang ra ngoài, 90° thẳng đứng lên -->
+    <joint name="arm_ch3_joint" type="revolute">
+        <parent link="arm_turntable_link"/>
+        <child link="arm_upper_link"/>
+        <origin xyz="0.020 0 0.090" rpy="0 0 0"/>
+        <axis xyz="0 -1 0"/>
+        <limit lower="0.0" upper="2.356" effort="3.0" velocity="1.0"/>
+    </joint>
+
+    <link name="arm_upper_link">
+        <visual>
+            <origin xyz="0 0.026 0" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.040 0.020 0.036"/>
+            </geometry>
+            <material name="black"/>
+        </visual>
+        <visual>
+            <origin xyz="0.060 0 0" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.120 0.028 0.024"/>
+            </geometry>
+            <material name="arm_red"/>
+        </visual>
+    </link>
+
+    <!-- 4. CH7 - Khớp Khuỷu (l2 = 12cm): theta3 = 90° - CH7
+         - CH7 = 90°  -> thẳng hàng khâu Vai (thẳng đứng lên khi CH3=90°)
+         - CH7 = 180° -> chúc vuông góc -90° xuống dưới khi CH3=0°! -->
+    <joint name="arm_ch7_joint" type="revolute">
+        <parent link="arm_upper_link"/>
+        <child link="arm_forearm_link"/>
+        <origin xyz="0.120 0 0" rpy="0 ${-pi/2} 0"/>
+        <axis xyz="0 1 0"/>
+        <limit lower="0.0" upper="${pi}" effort="3.0" velocity="1.0"/>
+    </joint>
+
+    <link name="arm_forearm_link">
+        <visual>
+            <origin xyz="0 -0.024 0" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.040 0.020 0.034"/>
+            </geometry>
+            <material name="black"/>
+        </visual>
+        <visual>
+            <origin xyz="0.060 0 0" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.120 0.026 0.022"/>
+            </geometry>
+            <material name="arm_red"/>
+        </visual>
+        <!-- Servo SG90 cổ tay xanh gắn ở đầu cẳng tay -->
+        <visual>
+            <origin xyz="0.112 0 0" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.024 0.024 0.024"/>
+            </geometry>
+            <material name="blue"/>
+        </visual>
+    </link>
+
+    <!-- 5. CH11 - Khớp Cổ tay quay ngửa lên / xoay xuống (l3 = 12cm): theta4 = CH11 - 90°
+         - CH11 = 90°  -> thẳng hàng với Cẳng tay (chúc thẳng xuống đất khi CH3=0°, CH7=180°;
+                          thẳng đứng lên trời khi CH3=90°, CH7=90°)
+         - CH11 = 0°   -> gập vuông góc -90° hướng vào trong thân xe (tạo HÌNH VUÔNG tại Home!)
+         - CH11 = 180° -> quay ngửa +90° hướng lên / ra ngoài -->
+    <joint name="arm_ch11_joint" type="revolute">
+        <parent link="arm_forearm_link"/>
+        <child link="arm_wrist_link"/>
+        <origin xyz="0.120 0 0" rpy="0 ${pi/2} 0"/>
+        <axis xyz="0 -1 0"/>
+        <limit lower="0.0" upper="3.054" effort="1.5" velocity="1.0"/>
+    </joint>
+
+    <link name="arm_wrist_link">
+        <!-- Cụm bệ tay kẹp trắng + Servo SG90 đóng/mở kẹp gắn trên lưng kẹp -->
+        <visual>
+            <origin xyz="0.032 0 0" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.044 0.052 0.018"/>
+            </geometry>
+            <material name="white"/>
+        </visual>
+        <visual>
+            <origin xyz="0.028 0 0.018" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.024 0.014 0.020"/>
+            </geometry>
+            <material name="blue"/>
+        </visual>
+    </link>
+
+    <!-- 6. CH15 - Đóng / Mở đối xứng 2 ngón kẹp trắng (35° = 0.61 rad khép gắp hộp, 90° = 1.57 rad mở rộng) -->
+    <joint name="arm_ch15_joint" type="revolute">
+        <parent link="arm_wrist_link"/>
+        <child link="arm_left_jaw_link"/>
+        <origin xyz="0.052 0.018 0" rpy="0 0 -0.45"/>
+        <axis xyz="0 0 1"/>
+        <limit lower="0.6109" upper="1.6057" effort="1.5" velocity="1.0"/>
+    </joint>
+
+    <link name="arm_left_jaw_link">
+        <visual>
+            <origin xyz="0.028 0 0" rpy="0 0 -0.35"/>
+            <geometry>
+                <box size="0.060 0.010 0.016"/>
+            </geometry>
+            <material name="white"/>
+        </visual>
+    </link>
+
+    <joint name="arm_ch15_right_mirror_joint" type="revolute">
+        <parent link="arm_wrist_link"/>
+        <child link="arm_right_jaw_link"/>
+        <origin xyz="0.052 -0.018 0" rpy="0 0 0.45"/>
+        <axis xyz="0 0 -1"/>
+        <limit lower="0.6109" upper="1.6057" effort="1.5" velocity="1.0"/>
+        <mimic joint="arm_ch15_joint" multiplier="1.0" offset="0.0"/>
+    </joint>
+
+    <link name="arm_right_jaw_link">
+        <visual>
+            <origin xyz="0.028 0 0" rpy="0 0 0.35"/>
+            <geometry>
+                <box size="0.060 0.010 0.016"/>
+            </geometry>
+            <material name="white"/>
+        </visual>
+    </link>
+
+</robot>

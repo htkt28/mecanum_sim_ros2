@@ -112,7 +112,7 @@ controller_server:
       wz_max: 1.0
       iteration_count: 1
       prune_distance: 1.7
-      transform_tolerance: 0.1
+      transform_tolerance: 0.5
       temperature: 0.3
       gamma: 0.015
       visualize: true
@@ -142,13 +142,13 @@ controller_server:
       CostCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 3.81
+        cost_weight: 6.5
         near_collision_cost: 253
-        critical_cost: 300.0
+        critical_cost: 350.0
         consider_footprint: true
         collision_cost: 1000000.0
         near_goal_distance: 1.0
-        trajectory_point_step: 2
+        trajectory_point_step: 1
       PathAlignCritic:
         enabled: true
         cost_power: 1
@@ -181,44 +181,41 @@ controller_server:
 local_costmap:
   local_costmap:
     ros__parameters:
-      update_frequency: 5.0
-      publish_frequency: 2.0
+      update_frequency: 6.0
+      publish_frequency: 3.0
       global_frame: odom
       robot_base_frame: base_link
       rolling_window: true
       width: 3
       height: 3
-      resolution: 0.05
-      # Bao chữ nhật sát kích thước phủ bì 4 bánh xe (0.36m x 0.36m)
-      footprint: "[[0.18, 0.18], [0.18, -0.18], [-0.18, -0.18], [-0.18, 0.18]]"
-      plugins: ["voxel_layer", "inflation_layer"]
-      inflation_layer:
-        plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.0
-        inflation_radius: 0.45
-      voxel_layer:
-        plugin: "nav2_costmap_2d::VoxelLayer"
+      # Độ phân giải mịn 2.5cm/ô giữ vững chân bàn mảnh (3-4cm) không bị tia bên cạnh xóa mất
+      resolution: 0.025
+      # Bao chữ nhật bảo vệ cả 4 bánh xe + cụm giá đỡ tay máy (+7cm) & khung Camera (+4cm -> +0.27m ở mũi xe)
+      footprint: "[[0.27, 0.18], [0.27, -0.18], [-0.18, -0.18], [-0.18, 0.18]]"
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: True
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
-        publish_voxel_map: True
-        origin_z: 0.0
-        z_resolution: 0.05
-        z_voxels: 16
-        max_obstacle_height: 2.0
-        mark_threshold: 0
+        combination_method: 1
         observation_sources: scan
         scan:
           topic: /scan
           max_obstacle_height: 2.0
           clearing: True
           marking: True
+          inf_is_valid: False
           data_type: "LaserScan"
-          raytrace_max_range: 4.0
+          raytrace_max_range: 3.0
           raytrace_min_range: 0.15
-          obstacle_max_range: 3.5
+          obstacle_max_range: 2.8
           obstacle_min_range: 0.15
-      static_layer:
-        plugin: "nav2_costmap_2d::StaticLayer"
-        map_subscribe_transient_local: True
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 2.5
+        inflation_radius: 0.55
       always_send_full_costmap: True
 
 global_costmap:
@@ -228,31 +225,33 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      footprint: "[[0.18, 0.18], [0.18, -0.18], [-0.18, -0.18], [-0.18, 0.18]]"
-      resolution: 0.05
+      footprint: "[[0.27, 0.18], [0.27, -0.18], [-0.18, -0.18], [-0.18, 0.18]]"
+      resolution: 0.03
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
+        combination_method: 1
         observation_sources: scan
         scan:
           topic: /scan
           max_obstacle_height: 2.0
           clearing: True
           marking: True
+          inf_is_valid: False
           data_type: "LaserScan"
-          raytrace_max_range: 4.0
+          raytrace_max_range: 3.5
           raytrace_min_range: 0.15
-          obstacle_max_range: 3.5
+          obstacle_max_range: 3.2
           obstacle_min_range: 0.15
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.0
-        inflation_radius: 0.45
+        cost_scaling_factor: 2.5
+        inflation_radius: 0.55
       always_send_full_costmap: True
 
 map_saver:
@@ -362,25 +361,35 @@ collision_monitor:
     cmd_vel_in_topic: "cmd_vel_smoothed"
     cmd_vel_out_topic: "cmd_vel"
     state_topic: "collision_monitor_state"
-    transform_tolerance: 0.2
-    source_timeout: 1.0
+    transform_tolerance: 0.5
+    source_timeout: 1.5
     base_shift_correction: True
     stop_pub_timeout: 2.0
-    polygons: ["FootprintApproach"]
+    polygons: ["PolygonStop", "FootprintApproach"]
+    # Vòng 1: Đai dừng khẩn cấp sát thân xe (chỉ cần 1 chấm đỏ chân bàn lọt vào là phanh cứng!)
+    PolygonStop:
+      type: "polygon"
+      points: "[[0.24, 0.22], [0.24, -0.22], [-0.24, -0.22], [-0.24, 0.22]]"
+      action_type: "stop"
+      min_points: 1
+      visualize: True
+      polygon_pub_topic: "polygon_stop"
+      enabled: True
+    # Vòng 2: Giảm tốc mượt từ xa 1.3s theo hướng di chuyển (nhạy với cụm >= 2 chấm chân bàn)
     FootprintApproach:
       type: "polygon"
       action_type: "approach"
       footprint_topic: "/local_costmap/published_footprint"
-      time_before_collision: 1.2
-      simulation_time_step: 0.1
-      min_points: 6
-      visualize: False
+      time_before_collision: 1.3
+      simulation_time_step: 0.08
+      min_points: 2
+      visualize: True
       enabled: True
     observation_sources: ["scan"]
     scan:
       type: "scan"
       topic: "/scan"
-      min_height: 0.15
+      min_height: 0.05
       max_height: 2.0
       enabled: True
 
@@ -444,25 +453,25 @@ slam_toolbox:
     debug_logging: false
     throttle_scans: 1
     transform_publish_period: 0.02
-    map_update_interval: 2.0
-    resolution: 0.05
+    map_update_interval: 1.5
+    resolution: 0.03
     restamp_tf: false
     min_laser_range: 0.15
     max_laser_range: 8.0
-    minimum_time_interval: 0.2
-    transform_timeout: 0.2
+    minimum_time_interval: 0.15
+    transform_timeout: 0.5
     tf_buffer_duration: 30.0
     stack_size_to_use: 40000000
     enable_interactive_mode: true
 
     use_scan_matching: true
     use_scan_barycenter: true
-    minimum_travel_distance: 0.2
-    minimum_travel_heading: 0.2
+    minimum_travel_distance: 0.12
+    minimum_travel_heading: 0.10
     check_min_dist_and_heading_precisely: false
-    scan_buffer_size: 10
+    scan_buffer_size: 12
     scan_buffer_maximum_scan_distance: 8.0
-    link_match_minimum_response_fine: 0.1
+    link_match_minimum_response_fine: 0.12
     link_scan_maximum_distance: 1.5
     loop_search_maximum_distance: 3.0
     do_loop_closing: true
@@ -470,3 +479,6 @@ slam_toolbox:
     loop_match_maximum_variance_coarse: 3.0
     loop_match_minimum_response_coarse: 0.35
     loop_match_minimum_response_fine: 0.45
+    correlation_search_space_dimension: 0.5
+    correlation_search_space_resolution: 0.01
+    correlation_search_space_smear_deviation: 0.03

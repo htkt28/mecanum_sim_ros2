@@ -2,6 +2,7 @@
 
 import glob
 import os
+import termios
 import time
 
 from ament_index_python.packages import get_package_share_directory
@@ -11,7 +12,6 @@ from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
-import serial
 
 
 def detect_usb_ports(lidar_arg: str, esp32_arg: str):
@@ -24,22 +24,37 @@ def detect_usb_ports(lidar_arg: str, esp32_arg: str):
     other_ports = []
 
     for port in candidates:
+        fd = None
         try:
-            s = serial.Serial()
-            s.port = port
-            s.baudrate = 115200
-            s.timeout = 0.2
-            s.dtr = False
-            s.rts = False
-            s.open()
+            fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            attrs = termios.tcgetattr(fd)
+            attrs[0] = 0
+            attrs[1] = 0
+            attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL | termios.B115200
+            attrs[3] = 0
+            attrs[4] = termios.B115200
+            attrs[5] = termios.B115200
+            attrs[6][termios.VMIN] = 0
+            attrs[6][termios.VTIME] = 0
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
             time.sleep(0.18)
-            data = s.read(128)
-            s.close()
+            data = b''
+            try:
+                data = os.read(fd, 256)
+            except BlockingIOError:
+                pass
+            os.close(fd)
+            fd = None
             if b'\x54\x2c' in data:
                 detected_lidar = port
             else:
                 other_ports.append(port)
         except Exception:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except Exception:
+                    pass
             other_ports.append(port)
 
     final_lidar = lidar_arg if lidar_arg != 'auto' else (detected_lidar or '/dev/ttyUSB0')
@@ -111,7 +126,7 @@ def launch_setup(context, *args, **kwargs):
         output='screen',
         parameters=[
             {'product_name': 'LDLiDAR_LD14'},
-            {'laser_scan_topic_name': 'scan'},
+            {'laser_scan_topic_name': 'scan_raw'},
             {'point_cloud_2d_topic_name': 'pointcloud2d'},
             {'frame_id': 'laser_frame'},
             {'port_name': lidar_port},
@@ -121,6 +136,19 @@ def launch_setup(context, *args, **kwargs):
             {'angle_crop_min': 135.0},
             {'angle_crop_max': 225.0},
         ],
+        condition=IfCondition(use_lidar),
+    )
+
+    node_scan_filter = Node(
+        package='mecanum_description',
+        executable='lidar_scan_filter.py',
+        name='lidar_scan_filter',
+        output='screen',
+        parameters=[{
+            'input_topic': '/scan_raw',
+            'output_topic': '/scan',
+            'use_sim_time': False,
+        }],
         condition=IfCondition(use_lidar),
     )
 
@@ -140,6 +168,7 @@ def launch_setup(context, *args, **kwargs):
         node_joint_state_publisher,
         node_esp32_bridge,
         node_ld14_lidar,
+        node_scan_filter,
         node_ekf,
     ]
 
