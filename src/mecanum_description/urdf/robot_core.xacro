@@ -10,18 +10,36 @@
     <!-- Giá đỡ tay máy nối dài phía trước giữa tâm Tầng 1: dài +7cm (0.07m), rộng 10cm (0.10m) -->
     <xacro:property name="arm_mount_len" value="0.07"/>
     <xacro:property name="arm_mount_width" value="0.10"/>
-    <!-- Khung Camera Astra Pro nhô tiếp +4cm từ mép ngoài giá đỡ: sâu 4cm (0.04m), ngang 17cm (0.17m), cao 3cm (0.03m) -->
-    <xacro:property name="cam_mount_len" value="0.04"/>
-    <xacro:property name="cam_box_width" value="0.17"/>
-    <xacro:property name="cam_box_height" value="0.03"/>
+    <!-- Camera Orbbec Astra Pro theo số đo thực tế & bản vẽ kỹ thuật:
+         - Tầng 2 dày 3.0 cm (mép dưới cách sàn 18.0 cm, mép trên cách sàn 21.0 cm);
+           cột vuông 2.0 x 2.0 cm dài thực 30.0 cm ốp sát mặt sau Tầng 2 (x: -17.0 -> -15.0 cm),
+           mặt đáy cột bằng phẳng với mặt đáy Tầng 2 (z: 18.0 -> 48.0 cm, nhô 27.0 cm trên mặt Tầng 2)
+         - Giá đỡ mới Phương án 1 (camera_mount='rear_boom'): thêm thanh ngang 2.0 x 2.0 cm dài 23.5 cm
+           chạy thẳng ra trước song song mặt đất từ mặt trước cột cũ (x: -15.0 -> +8.5 cm), bắt ngang bằng
+           đỉnh cột (z: 46.0 -> 48.0 cm); đế cam 6.0 x 5.5 x 1.4 cm bắt TREO NGƯỢC 180° ở mặt dưới thanh ngang
+           (z: 46.0 -> 44.6 cm, x: +2.5 -> +8.5 cm); thân cam 16.5 x 4.0 x 3.0 cm lật ngược 180° chúc xuống 30°:
+           thấu kính RGB (số 4, đảo sang phải -Y khi lật 180°) ở (x = +7.50 cm, y = -1.25 cm, z = 41.24 cm) -->
+    <xacro:arg name="show_arm" default="false"/>
+    <xacro:arg name="camera_mount" default="rear_boom"/>
+    <xacro:arg name="cam_pitch_deg" default="auto"/>
+    <xacro:property name="show_arm_flag" value="$(arg show_arm)"/>
+    <xacro:property name="cam_mount_mode" value="$(arg camera_mount)"/>
+    <xacro:property name="cam_pitch_arg" value="$(arg cam_pitch_deg)"/>
+    <xacro:property name="cam_mount_len" value="0.040"/>
+    <xacro:property name="cam_box_width" value="0.165"/>
+    <xacro:property name="cam_box_height" value="0.030"/>
+    <xacro:property name="cam_foot_len_x" value="0.060"/>
+    <xacro:property name="cam_foot_width" value="0.055"/>
+    <xacro:property name="cam_foot_thick" value="0.014"/>
+    <xacro:property name="cam_center_from_floor_z" value="0.040"/>
 
-    <!-- Tầng 2: Dài 20cm (0.20m), Rộng 24cm (0.24m), Cao thêm 8cm (0.08m) tính từ Tầng 1,
-         lùi sát về phía đuôi xe (mép sau Tầng 2 trùng với mép đuôi Tầng 1 tại x = -0.15m) -->
+    <!-- Tầng 2: Dài 20cm (0.20m), Rộng 24cm (0.24m), Dày 3cm (0.03m):
+         mép dưới cách sàn 18cm (trụ chống cao 8cm trên mặt Tầng 1 10cm), mép trên cách sàn 21cm -->
     <xacro:property name="layer2_length" value="0.20"/>
     <xacro:property name="layer2_width" value="0.24"/>
     <xacro:property name="layer2_offset_x" value="${-(chassis_length - layer2_length)/2}"/>
-    <xacro:property name="layer2_elevation" value="0.08"/>
-    <xacro:property name="layer2_thickness" value="0.01"/>
+    <xacro:property name="layer2_elevation" value="0.11"/>
+    <xacro:property name="layer2_thickness" value="0.03"/>
     <xacro:property name="standoff_height" value="${layer2_elevation - layer2_thickness}"/>
     <xacro:property name="standoff_radius" value="0.006"/>
     <xacro:property name="chassis_total_height" value="${layer1_height + layer2_elevation}"/>
@@ -35,8 +53,35 @@
     <!-- 3. TỌA ĐỘ ĐẶT BÁNH (Lx + Ly = 0.125 + 0.15 = 0.275m) -->
     <xacro:property name="wheel_offset_x" value="0.125"/>
     <xacro:property name="wheel_offset_y" value="0.15"/>
-    <!-- Khoảng cách theo phương thẳng đứng từ tâm trục bánh xe lên mép dưới của Tầng 1: 3cm (0.03m) -->
-    <xacro:property name="wheel_to_layer1_bottom_z" value="0.03"/>
+    <!-- Khoảng cách theo phương thẳng đứng từ tâm trục bánh xe (4.85cm) lên mặt dưới khung/giá đỡ (8.00cm từ sàn): 3.15cm -->
+    <xacro:property name="wheel_to_layer1_bottom_z" value="0.0315"/>
+    <xacro:property name="chassis_origin_z" value="${wheel_radius + wheel_to_layer1_bottom_z + layer1_height/2}"/>
+    <xacro:property name="layer2_bottom_floor_z" value="${wheel_radius + wheel_to_layer1_bottom_z + layer1_height + layer2_elevation - layer2_thickness}"/>
+    <xacro:property name="rear_mast_size_xy" value="0.020"/>
+    <xacro:property name="rear_mast_total_len" value="0.300"/>
+    <xacro:property name="rear_mast_bottom_z" value="${layer2_bottom_floor_z}"/>
+    <xacro:property name="rear_mast_top_z" value="${rear_mast_bottom_z + rear_mast_total_len}"/>
+    <xacro:property name="rear_mast_x" value="-0.160"/>
+    <!-- Phương án 1 thanh ngang (rear_boom, show_arm:=true) mặc định chúc thực 45°; rear_mast chúc 30°; Phương án 2 không tay máy mặc định 0° -->
+    <xacro:property name="rear_pitch_deg_val" value="${((45.0 if cam_mount_mode == 'rear_boom' else 30.0) if show_arm_flag else 0.0) if cam_pitch_arg == 'auto' else cam_pitch_arg}"/>
+    <xacro:property name="rear_pitch_rad" value="${rear_pitch_deg_val * pi / 180.0}"/>
+    <xacro:property name="rear_hinge_z" value="${rear_mast_top_z + 0.016}"/>
+    <xacro:property name="rear_cam_body_x" value="${-0.110 - 0.020 * cos(rear_pitch_rad) + 0.015 * sin(rear_pitch_rad)}"/>
+    <xacro:property name="rear_cam_body_floor_z" value="${rear_hinge_z + 0.020 * sin(rear_pitch_rad) + 0.015 * cos(rear_pitch_rad)}"/>
+    <xacro:property name="rear_cam_lens_x" value="${rear_cam_body_x + 0.01712 * cos(rear_pitch_rad)}"/>
+    <xacro:property name="rear_cam_lens_y" value="0.0125"/>
+    <xacro:property name="rear_cam_center_floor_z" value="${rear_cam_body_floor_z - 0.01712 * sin(rear_pitch_rad)}"/>
+    <!-- Thanh đỡ ngang 2x2x23.5cm từ mặt trước cột cũ (x=-0.150m) ra mặt trước cam (x=+0.085m), ngang đỉnh cột (z:0.460->0.480m) -->
+    <xacro:property name="rear_boom_len_x" value="0.235"/>
+    <xacro:property name="rear_boom_front_x" value="${-0.150 + rear_boom_len_x}"/>
+    <xacro:property name="rear_boom_center_x" value="${-0.150 + rear_boom_len_x / 2.0}"/>
+    <xacro:property name="rear_boom_bottom_z" value="${rear_mast_top_z - rear_mast_size_xy}"/>
+    <xacro:property name="boom_hinge_z" value="${rear_boom_bottom_z - 0.016}"/>
+    <xacro:property name="boom_cam_body_x" value="${rear_boom_front_x - 0.020 * cos(rear_pitch_rad) - 0.015 * sin(rear_pitch_rad)}"/>
+    <xacro:property name="boom_cam_body_floor_z" value="${boom_hinge_z - 0.020 * sin(rear_pitch_rad) - 0.015 * cos(rear_pitch_rad)}"/>
+    <xacro:property name="boom_cam_lens_x" value="${boom_cam_body_x + 0.01712 * cos(rear_pitch_rad)}"/>
+    <xacro:property name="boom_cam_lens_y" value="-0.0125"/>
+    <xacro:property name="boom_cam_center_floor_z" value="${boom_cam_body_floor_z - 0.01712 * sin(rear_pitch_rad)}"/>
 
     <!-- ================= CÔNG THỨC TÍNH QUÁN TÍNH TỰ ĐỘNG ================= -->
     <xacro:macro name="inertial_box" params="mass x y z *origin">
@@ -131,23 +176,160 @@
             <material name="white"/>
         </visual>
 
-        <!-- Giá đỡ cánh tay nối dài phía trước (+7cm x 10cm, x: +0.15 -> +0.22m) -->
-        <visual>
-            <origin xyz="${chassis_length/2 + arm_mount_len/2} 0 0" rpy="0 0 0"/>
-            <geometry>
-                <box size="${arm_mount_len} ${arm_mount_width} ${layer1_height}"/>
-            </geometry>
-            <material name="grey"/>
-        </visual>
+        <xacro:if value="$(arg show_arm)">
+            <!-- Giá đỡ cánh tay nối dài phía trước (+7cm x 10cm, x: +0.15 -> +0.22m, mặt dưới cách sàn đúng 8.0cm) -->
+            <visual>
+                <origin xyz="${chassis_length/2 + arm_mount_len/2} 0 0" rpy="0 0 0"/>
+                <geometry>
+                    <box size="${arm_mount_len} ${arm_mount_width} ${layer1_height}"/>
+                </geometry>
+                <material name="grey"/>
+            </visual>
+        </xacro:if>
 
-        <!-- Khung Camera Astra Pro nhô tiếp +4cm trước giá đỡ (sâu 4cm, ngang 17cm, cao 3cm, x: +0.22 -> +0.26m) -->
-        <visual>
-            <origin xyz="${chassis_length/2 + arm_mount_len + cam_mount_len/2} 0 ${cam_box_height/2 - layer1_height/2}" rpy="0 0 0"/>
-            <geometry>
-                <box size="${cam_mount_len} ${cam_box_width} ${cam_box_height}"/>
-            </geometry>
-            <material name="black"/>
-        </visual>
+        <xacro:if value="${cam_mount_mode == 'under_shelf'}">
+            <!-- Chân đế gắn trần (rộng 60.00mm CAD) bắt ngược vào mặt dưới giá đỡ (z_floor: 8.0cm -> 5.5cm) -->
+            <visual>
+                <origin xyz="${chassis_length/2 + arm_mount_len + cam_mount_len/2 - 0.012} 0 ${-layer1_height/2 - 0.0125}" rpy="0 0 0"/>
+                <geometry>
+                    <box size="0.038 ${cam_foot_width} 0.025"/>
+                </geometry>
+                <material name="grey"/>
+            </visual>
+
+            <!-- Thân Camera Orbbec Astra Pro (164.85 x 30.00 x 40.00 mm) treo ngược dưới giá đỡ -->
+            <visual>
+                <origin xyz="${chassis_length/2 + arm_mount_len + cam_mount_len/2} 0 ${cam_center_from_floor_z - (wheel_radius + wheel_to_layer1_bottom_z + layer1_height/2)}" rpy="${pi} 0 0"/>
+                <geometry>
+                    <box size="${cam_mount_len} ${cam_box_width} ${cam_box_height}"/>
+                </geometry>
+                <material name="black"/>
+            </visual>
+        </xacro:if>
+
+        <xacro:unless value="${cam_mount_mode == 'under_shelf'}">
+            <!-- 1. Cột vuông 2x2cm dài 30cm ốp vào mặt sau Tầng 2 (mặt đáy cột bằng phẳng mặt đáy Tầng 2: z_floor 18 -> 48cm) -->
+            <visual>
+                <origin xyz="${rear_mast_x} 0 ${rear_mast_bottom_z + rear_mast_total_len/2 - chassis_origin_z}" rpy="0 0 0"/>
+                <geometry>
+                    <box size="${rear_mast_size_xy} ${rear_mast_size_xy} ${rear_mast_total_len}"/>
+                </geometry>
+                <material name="grey"/>
+            </visual>
+
+            <xacro:if value="${cam_mount_mode == 'rear_boom'}">
+                <!-- 2a. Thanh ngang 2x2cm dài 23.5cm song song mặt đất từ mặt trước cột (-15cm) ra +8.5cm (z: 46 -> 48cm) -->
+                <visual>
+                    <origin xyz="${rear_boom_center_x} 0 ${rear_boom_bottom_z + rear_mast_size_xy/2 - chassis_origin_z}" rpy="0 0 0"/>
+                    <geometry>
+                        <box size="${rear_boom_len_x} ${rear_mast_size_xy} ${rear_mast_size_xy}"/>
+                    </geometry>
+                    <material name="grey"/>
+                </visual>
+
+                <!-- 3a. Đế chữ nhật Camera (6.0x5.5x1.4cm) bắt TREO NGƯỢC ở mặt dưới đầu thanh ngang (x: +2.5 -> +8.5cm, z: 44.6 -> 46.0cm) -->
+                <visual>
+                    <origin xyz="${rear_boom_front_x - cam_foot_len_x/2} 0 ${rear_boom_bottom_z - cam_foot_thick/2 - chassis_origin_z}" rpy="${pi} 0 0"/>
+                    <geometry>
+                        <box size="${cam_foot_len_x} ${cam_foot_width} ${cam_foot_thick}"/>
+                    </geometry>
+                    <material name="black"/>
+                </visual>
+
+                <!-- 4a. Cổ bản lề gập góc nối từ mặt dưới đế xuống thân Camera treo ngược -->
+                <visual>
+                    <origin xyz="${rear_boom_front_x - 0.031} 0 ${rear_boom_bottom_z - 0.019 - chassis_origin_z}" rpy="0 ${rear_pitch_rad * 0.55} 0"/>
+                    <geometry>
+                        <box size="0.036 0.044 0.014"/>
+                    </geometry>
+                    <material name="grey"/>
+                </visual>
+
+                <!-- 5a. Thân Camera chính (16.5x4.0x3.0cm) LẬT NGƯỢC 180° treo dưới thanh ngang, chúc xuống 30° -->
+                <visual>
+                    <origin xyz="${boom_cam_body_x} 0 ${boom_cam_body_floor_z - chassis_origin_z}" rpy="${pi} ${rear_pitch_rad} 0"/>
+                    <geometry>
+                        <box size="${cam_mount_len} ${cam_box_width} ${cam_box_height}"/>
+                    </geometry>
+                    <material name="black"/>
+                </visual>
+
+                <!-- 6a. Ba thấu kính mặt trước khi LẬT NGƯỢC 180° (đảo dấu Y): (4) RGB y=-1.25cm, (5) IR Cam y=-3.75cm, (2) IR Proj y=+3.75cm -->
+                <visual>
+                    <origin xyz="${boom_cam_body_x + 0.019 * cos(rear_pitch_rad)} -0.0125 ${boom_cam_body_floor_z - 0.019 * sin(rear_pitch_rad) - chassis_origin_z}" rpy="0 ${pi/2 + rear_pitch_rad} 0"/>
+                    <geometry>
+                        <cylinder radius="0.0075" length="0.005"/>
+                    </geometry>
+                    <material name="blue"/>
+                </visual>
+                <visual>
+                    <origin xyz="${boom_cam_body_x + 0.019 * cos(rear_pitch_rad)} -0.0375 ${boom_cam_body_floor_z - 0.019 * sin(rear_pitch_rad) - chassis_origin_z}" rpy="0 ${pi/2 + rear_pitch_rad} 0"/>
+                    <geometry>
+                        <cylinder radius="0.0070" length="0.005"/>
+                    </geometry>
+                    <material name="grey"/>
+                </visual>
+                <visual>
+                    <origin xyz="${boom_cam_body_x + 0.019 * cos(rear_pitch_rad)} 0.0375 ${boom_cam_body_floor_z - 0.019 * sin(rear_pitch_rad) - chassis_origin_z}" rpy="0 ${pi/2 + rear_pitch_rad} 0"/>
+                    <geometry>
+                        <cylinder radius="0.0070" length="0.005"/>
+                    </geometry>
+                    <material name="grey"/>
+                </visual>
+            </xacro:if>
+
+            <xacro:unless value="${cam_mount_mode == 'rear_boom'}">
+                <!-- 2b. Đế chữ nhật của Camera đặt ngửa trên đỉnh cột cũ (X: -17.0 -> -11.0cm) -->
+                <visual>
+                    <origin xyz="${-0.170 + cam_foot_len_x/2} 0 ${rear_mast_top_z + cam_foot_thick/2 - chassis_origin_z}" rpy="0 0 0"/>
+                    <geometry>
+                        <box size="${cam_foot_len_x} ${cam_foot_width} ${cam_foot_thick}"/>
+                    </geometry>
+                    <material name="black"/>
+                </visual>
+
+                <!-- 3b. Cổ bản lề gập góc nối từ mặt trên đế lên đáy thân Camera -->
+                <visual>
+                    <origin xyz="-0.132 0 ${rear_mast_top_z + 0.021 - chassis_origin_z}" rpy="0 ${rear_pitch_rad * 0.65} 0"/>
+                    <geometry>
+                        <box size="0.036 0.044 0.014"/>
+                    </geometry>
+                    <material name="grey"/>
+                </visual>
+
+                <!-- 4b. Thân Camera chính đặt NGỬA bên trên đế -->
+                <visual>
+                    <origin xyz="${rear_cam_body_x} 0 ${rear_cam_body_floor_z - chassis_origin_z}" rpy="0 ${rear_pitch_rad} 0"/>
+                    <geometry>
+                        <box size="${cam_mount_len} ${cam_box_width} ${cam_box_height}"/>
+                    </geometry>
+                    <material name="black"/>
+                </visual>
+
+                <!-- 5b. Ba thấu kính mặt trước khi đặt NGỬA: (4) RGB y=+1.25cm, (5) IR Cam y=+3.75cm, (2) IR Proj y=-3.75cm -->
+                <visual>
+                    <origin xyz="${rear_cam_body_x + 0.019 * cos(rear_pitch_rad)} 0.0125 ${rear_cam_body_floor_z - 0.019 * sin(rear_pitch_rad) - chassis_origin_z}" rpy="0 ${pi/2 + rear_pitch_rad} 0"/>
+                    <geometry>
+                        <cylinder radius="0.0075" length="0.005"/>
+                    </geometry>
+                    <material name="blue"/>
+                </visual>
+                <visual>
+                    <origin xyz="${rear_cam_body_x + 0.019 * cos(rear_pitch_rad)} 0.0375 ${rear_cam_body_floor_z - 0.019 * sin(rear_pitch_rad) - chassis_origin_z}" rpy="0 ${pi/2 + rear_pitch_rad} 0"/>
+                    <geometry>
+                        <cylinder radius="0.0070" length="0.005"/>
+                    </geometry>
+                    <material name="grey"/>
+                </visual>
+                <visual>
+                    <origin xyz="${rear_cam_body_x + 0.019 * cos(rear_pitch_rad)} -0.0375 ${rear_cam_body_floor_z - 0.019 * sin(rear_pitch_rad) - chassis_origin_z}" rpy="0 ${pi/2 + rear_pitch_rad} 0"/>
+                    <geometry>
+                        <cylinder radius="0.0070" length="0.005"/>
+                    </geometry>
+                    <material name="grey"/>
+                </visual>
+            </xacro:unless>
+        </xacro:unless>
 
         <!-- Khung va chạm bao toàn bộ khối 2 tầng (cao 10cm) -->
         <collision>
@@ -225,8 +407,33 @@
     <xacro:mecanum_wheel prefix="front_right" x_reflect="1"  y_reflect="-1" fdir1="1 1 0" />
     <xacro:mecanum_wheel prefix="rear_left"   x_reflect="-1" y_reflect="1"  fdir1="1 1 0" />
 
+    <!-- Khung tọa độ TF Camera (trục +X đỏ trùng đúng tia quang học thấu kính RGB chúc xuống 30°) -->
+    <xacro:if value="${cam_mount_mode == 'rear_boom'}">
+        <joint name="camera_link_joint" type="fixed">
+            <parent link="base_link"/>
+            <child link="camera_link"/>
+            <origin xyz="${boom_cam_lens_x} ${boom_cam_lens_y} ${boom_cam_center_floor_z}" rpy="0 ${rear_pitch_rad} 0"/>
+        </joint>
+        <link name="camera_link"/>
+    </xacro:if>
+    <xacro:if value="${cam_mount_mode == 'rear_mast'}">
+        <joint name="camera_link_joint" type="fixed">
+            <parent link="base_link"/>
+            <child link="camera_link"/>
+            <origin xyz="${rear_cam_lens_x} ${rear_cam_lens_y} ${rear_cam_center_floor_z}" rpy="0 ${rear_pitch_rad} 0"/>
+        </joint>
+        <link name="camera_link"/>
+    </xacro:if>
+    <xacro:if value="${cam_mount_mode == 'under_shelf'}">
+        <joint name="camera_link_joint" type="fixed">
+            <parent link="base_link"/>
+            <child link="camera_link"/>
+            <origin xyz="0.270 0.036 ${cam_center_from_floor_z}" rpy="0 ${2.0 * pi / 180.0} 0"/>
+        </joint>
+        <link name="camera_link"/>
+    </xacro:if>
+
     <!-- ================= NHÚNG CÁC FILE MỞ RỘNG ================= -->
-    <xacro:arg name="show_arm" default="false"/>
     <xacro:if value="$(arg show_arm)">
         <xacro:include filename="$(find mecanum_description)/urdf/arm_4dof.xacro" />
     </xacro:if>

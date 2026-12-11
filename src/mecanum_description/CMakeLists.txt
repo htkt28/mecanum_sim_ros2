@@ -29,6 +29,8 @@ install(PROGRAMS
   scripts/train_custom_yolo.py
   scripts/astra_yolo_object_tracker.py
   scripts/astra_box_arm_picker.py
+  scripts/arm_control.py
+  scripts/frontier_explorer.py
   scripts/find_pi5.py
   DESTINATION lib/${PROJECT_NAME}
 )

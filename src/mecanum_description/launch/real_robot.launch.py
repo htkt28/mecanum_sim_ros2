@@ -2,6 +2,7 @@
 
 import glob
 import os
+import sys
 import termios
 import time
 
@@ -12,6 +13,9 @@ from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _fastdds_unicast import setup_fastdds_wifi_unicast  # noqa: E402, I100
 
 
 def detect_usb_ports(lidar_arg: str, esp32_arg: str):
@@ -78,9 +82,18 @@ def launch_setup(context, *args, **kwargs):
     use_lidar = LaunchConfiguration('use_lidar')
     use_esp32 = LaunchConfiguration('use_esp32')
     use_ekf = LaunchConfiguration('use_ekf')
+    enable_arm = LaunchConfiguration('enable_arm')
+    show_arm = LaunchConfiguration('show_arm')
+    camera_mount = LaunchConfiguration('camera_mount')
+    cam_pitch_deg = LaunchConfiguration('cam_pitch_deg')
 
     robot_description_config = ParameterValue(
-        Command(['xacro ', xacro_file]),
+        Command([
+            'xacro ', xacro_file,
+            ' show_arm:=', show_arm,
+            ' camera_mount:=', camera_mount,
+            ' cam_pitch_deg:=', cam_pitch_deg,
+        ]),
         value_type=str,
     )
 
@@ -114,6 +127,7 @@ def launch_setup(context, *args, **kwargs):
         parameters=[{
             'serial_port': esp32_port,
             'baudrate': 115200,
+            'enable_arm': enable_arm,
             'use_sim_time': False,
         }],
         condition=IfCondition(use_esp32),
@@ -162,7 +176,9 @@ def launch_setup(context, *args, **kwargs):
         condition=IfCondition(use_ekf),
     )
 
-    return [
+    dds_actions = setup_fastdds_wifi_unicast()
+
+    return dds_actions + [
         log_ports,
         node_robot_state_publisher,
         node_joint_state_publisher,
@@ -200,6 +216,26 @@ def generate_launch_description():
             'use_ekf',
             default_value='true',
             description='Start EKF node fusing /wheel/odom and /imu/data',
+        ),
+        DeclareLaunchArgument(
+            'enable_arm',
+            default_value='true',
+            description='Enable 4-DOF arm servos (false folds to HOME 2, cuts PWM & locks OFF)',
+        ),
+        DeclareLaunchArgument(
+            'show_arm',
+            default_value='true',
+            description='Render 4-DOF arm (set false for armless Option 2 box follower)',
+        ),
+        DeclareLaunchArgument(
+            'camera_mount',
+            default_value='rear_boom',
+            description="Camera mount: 'rear_boom' (23.5cm boom), 'rear_mast', or 'under_shelf'",
+        ),
+        DeclareLaunchArgument(
+            'cam_pitch_deg',
+            default_value='auto',
+            description="Camera pitch deg ('auto': 30.0 with arm, 0.0 armless Option 2)",
         ),
         OpaqueFunction(function=launch_setup),
     ])

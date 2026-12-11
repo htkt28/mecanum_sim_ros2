@@ -394,6 +394,7 @@ class AstraPersonTracker(Node):
         self.declare_parameter('keep_lock_sim_thresh', 0.58)
         self.declare_parameter('face_veto_thresh', 0.34)
         self.declare_parameter('optical_frame', 'camera_color_optical_frame')
+        self.declare_parameter('flip_camera_180', True)
 
         self.camera_mode = self.get_parameter('camera_mode').value
         self.use_compressed = self.get_parameter('use_compressed').value
@@ -532,18 +533,30 @@ class AstraPersonTracker(Node):
         self.pending_click = (int(msg.x), int(msg.y))
 
     def info_cb(self, msg: CameraInfo) -> None:
-        """Store camera pinhole intrinsics."""
+        """Store camera pinhole intrinsics (mirrored if flipped 180 deg)."""
         if not self.intrinsics_ready and len(msg.k) >= 6 and msg.k[0] > 0.0:
-            self.fx = float(msg.k[0])
-            self.fy = float(msg.k[4])
-            self.cx = float(msg.k[2])
-            self.cy = float(msg.k[5])
+            w_ref = float(msg.width) if msg.width > 0 else 640.0
+            h_ref = float(msg.height) if msg.height > 0 else 480.0
+            sx = 640.0 / w_ref
+            sy = 480.0 / h_ref
+            self.fx = float(msg.k[0]) * sx
+            self.fy = float(msg.k[4]) * sy
+            cx_s = float(msg.k[2]) * sx
+            cy_s = float(msg.k[5]) * sy
+            if bool(self.get_parameter('flip_camera_180').value):
+                cx_s = 639.0 - cx_s
+                cy_s = 479.0 - cy_s
+            self.cx = cx_s
+            self.cy = cy_s
             self.intrinsics_ready = True
 
     def depth_cb(self, msg: Image) -> None:
-        """Cache latest registered depth image."""
+        """Cache latest registered depth image (rotated 180 deg when inverted)."""
         try:
-            self.depth_img = self.bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+            d_img = self.bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+            if bool(self.get_parameter('flip_camera_180').value):
+                d_img = cv2.rotate(d_img, cv2.ROTATE_180)
+            self.depth_img = d_img
         except Exception as exc:
             self.get_logger().warn(f'Depth decode error: {exc}', throttle_duration_sec=5.0)
 
@@ -966,6 +979,8 @@ class AstraPersonTracker(Node):
             bgr = cv2.resize(bgr_raw, (640, 480))
         else:
             bgr = bgr_raw
+        if bool(self.get_parameter('flip_camera_180').value):
+            bgr = cv2.rotate(bgr, cv2.ROTATE_180)
 
         raw_dets = self._detect_people_pose(bgr)
         reid_vecs = self._extract_batch_reid(bgr, raw_dets)

@@ -1,0 +1,472 @@
+amcl:
+  ros__parameters:
+    alpha1: 0.2
+    alpha2: 0.2
+    alpha3: 0.2
+    alpha4: 0.2
+    alpha5: 0.2
+    base_frame_id: "base_footprint"
+    beam_skip_distance: 0.5
+    beam_skip_error_threshold: 0.9
+    beam_skip_threshold: 0.3
+    do_beamskip: false
+    global_frame_id: "map"
+    lambda_short: 0.1
+    laser_likelihood_max_dist: 2.0
+    laser_max_range: 8.0
+    laser_min_range: 0.15
+    laser_model_type: "likelihood_field"
+    max_beams: 60
+    max_particles: 2000
+    min_particles: 500
+    odom_frame_id: "odom"
+    pf_err: 0.05
+    pf_z: 0.99
+    recovery_alpha_fast: 0.0
+    recovery_alpha_slow: 0.0
+    resample_interval: 1
+    # Mô hình chuyển động đa hướng chuyên dụng cho xe Mecanum
+    robot_model_type: "nav2_amcl::OmniMotionModel"
+    # Tự động khởi tạo vị trí ban đầu tại (0, 0, 0) để phát ngay TF map->odom,
+    # tránh việc global_costmap và bt_navigator bị timeout khi mới khởi động
+    set_initial_pose: true
+    initial_pose:
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      yaw: 0.0
+    save_pose_rate: 0.5
+    sigma_hit: 0.2
+    tf_broadcast: true
+    transform_tolerance: 1.0
+    update_min_a: 0.15
+    update_min_d: 0.15
+    z_hit: 0.5
+    z_max: 0.05
+    z_rand: 0.5
+    z_short: 0.05
+    scan_topic: /scan
+
+bt_navigator:
+  ros__parameters:
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: /odom
+    bt_loop_duration: 10
+    default_server_timeout: 20
+    wait_for_service_timeout: 1000
+    action_server_result_timeout: 900.0
+    navigators: ["navigate_to_pose", "navigate_through_poses"]
+    navigate_to_pose:
+      plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
+    navigate_through_poses:
+      plugin: "nav2_bt_navigator::NavigateThroughPosesNavigator"
+    error_code_names:
+      - compute_path_error_code
+      - follow_path_error_code
+
+controller_server:
+  ros__parameters:
+    # Đồng bộ 16 Hz với cấu hình MPPI để so sánh trực tiếp tải CPU trên Pi 5
+    controller_frequency: 16.0
+    # Phù hợp với tần số quét 6 Hz (chu kỳ ~0.167 s) của LiDAR LD14
+    costmap_update_timeout: 0.50
+    min_x_velocity_threshold: 0.001
+    # Mở khóa ngưỡng vận tốc trục Y cho bánh Mecanum trượt ngang
+    min_y_velocity_threshold: 0.001
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 1.2
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+    use_realtime_priority: false
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.3
+      movement_time_allowance: 20.0
+
+    general_goal_checker:
+      stateful: True
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.15
+      yaw_goal_tolerance: 0.15
+
+    # Bộ điều khiển DWB (Dynamic Window Approach mở rộng) chế độ Omni cho xe Mecanum
+    FollowPath:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: False
+      # Giới hạn vận tốc 3 trục [vx, vy, wz] đồng bộ tuyệt đối với MPPI & velocity_smoother
+      min_vel_x: -0.11
+      max_vel_x: 0.20
+      min_vel_y: -0.14
+      max_vel_y: 0.14
+      max_vel_theta: 0.15
+      # Ngưỡng tốc độ tối thiểu thắng hẳn ma sát tĩnh 4 bánh Mecanum
+      min_speed_xy: 0.065
+      max_speed_xy: 0.22
+      min_speed_theta: 0.055
+      # Gia tốc cửa sổ động đủ nhạy ở 16 Hz để DWB kịp lùi/lách ngang khi gặp vật cản bất ngờ;
+      # velocity_smoother + esp32_bridge sẽ làm mượt thực tế xuống 4 bánh
+      acc_lim_x: 1.2
+      acc_lim_y: 1.0
+      acc_lim_theta: 1.2
+      decel_lim_x: -1.5
+      decel_lim_y: -1.2
+      decel_lim_theta: -1.2
+      # Số mẫu lẻ (vy=9, vtheta=11) đảm bảo luôn có mẫu 0.0 chính xác cho đi thẳng & xoay tại chỗ
+      vx_samples: 10
+      vy_samples: 9
+      vtheta_samples: 11
+      # sim_time = 1.6 s (~0.32 m ở 0.20 m/s): đủ nhìn trước mũi xe mà không phóng đại cung cong gây kẹt phòng hẹp
+      sim_time: 1.6
+      linear_granularity: 0.04
+      angular_granularity: 0.025
+      transform_tolerance: 0.5
+      # Bắt buộc khớp general_goal_checker.xy_goal_tolerance (0.15) và nhỏ hơn vx_max (0.20)
+      # để RotateToGoalCritic không dừng sớm trước khi vào vùng đích
+      xy_goal_tolerance: 0.15
+      trans_stopped_velocity: 0.05
+      short_circuit_trajectory_evaluation: True
+      stateful: True
+      # Dùng ObstacleFootprint để kiểm tra chính xác đa giác 6 đỉnh HOME 2;
+      # KHÔNG dùng PathAlign/GoalAlign (chiếu điểm ảo +25cm trước mũi dễ chặn nhầm quỹ đạo trượt ngang vy
+      # khi gặp vật cản đột ngột sát phía trước; Nav2 Jazzy mặc định cũng tắt 2 critic này cho DWB)
+      critics: [
+        "RotateToGoal", "Oscillation", "ObstacleFootprint",
+        "PathDist", "GoalDist", "Twirling"
+      ]
+      ObstacleFootprint.scale: 0.6
+      ObstacleFootprint.sum_scores: false
+      PathDist.scale: 32.0
+      GoalDist.scale: 24.0
+      RotateToGoal.scale: 32.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: -1.0
+      # Hạn chế xe Mecanum xoay tròn vô ích dọc đường đi (ưu tiên trượt ngang/chéo êm)
+      Twirling.scale: 6.0
+      # x_only_threshold = 0.03: Cấm tổ hợp đi chéo (vx + vy cùng lúc); chỉ cho phép đi thẳng (vx, 0)
+      # hoặc trượt ngang thuần (0, vy) khi |vx| < 0.03 m/s!
+      Oscillation.oscillation_reset_dist: 0.05
+      Oscillation.oscillation_reset_angle: 0.2
+      Oscillation.oscillation_reset_time: 1.5
+      Oscillation.x_only_threshold: 0.03
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 6.0
+      publish_frequency: 3.0
+      global_frame: odom
+      robot_base_frame: base_link
+      rolling_window: true
+      width: 3
+      height: 3
+      # Độ phân giải mịn 2.5cm/ô giữ vững chân bàn mảnh (3-4cm) không bị tia bên cạnh xóa mất
+      resolution: 0.025
+      # Bao bất đối xứng 6 đỉnh bảo vệ trọn 4 bánh xe (-21cm đuôi, ±21cm hông) + cụm cam & tay gắp HOME 2 (+32cm mũi, -23cm phải)
+      footprint: "[[0.32, 0.17], [0.32, -0.23], [0.16, -0.23], [-0.21, -0.21], [-0.21, 0.21], [0.16, 0.21]]"
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: True
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        footprint_clearing_enabled: True
+        combination_method: 1
+        observation_sources: scan box_cloud
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          inf_is_valid: False
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.15
+          obstacle_max_range: 2.8
+          obstacle_min_range: 0.15
+        box_cloud:
+          topic: /box_arm_picker/obstacle_boxes
+          min_obstacle_height: 0.01
+          max_obstacle_height: 0.50
+          observation_persistence: 0.30
+          expected_update_rate: 0.0
+          clearing: False
+          marking: True
+          data_type: "PointCloud2"
+          obstacle_max_range: 2.6
+          obstacle_min_range: 0.38
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 5.5
+        inflation_radius: 0.42
+      always_send_full_costmap: True
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_link
+      footprint: "[[0.32, 0.17], [0.32, -0.23], [0.16, -0.23], [-0.21, -0.21], [-0.21, 0.21], [0.16, 0.21]]"
+      resolution: 0.03
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        footprint_clearing_enabled: True
+        combination_method: 1
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          inf_is_valid: False
+          data_type: "LaserScan"
+          raytrace_max_range: 3.5
+          raytrace_min_range: 0.15
+          obstacle_max_range: 3.2
+          obstacle_min_range: 0.15
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: True
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 5.5
+        inflation_radius: 0.42
+      always_send_full_costmap: True
+
+map_saver:
+  ros__parameters:
+    save_map_timeout: 5.0
+    free_thresh_default: 0.25
+    occupied_thresh_default: 0.65
+    map_subscribe_transient_local: True
+
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 5.0
+    planner_plugins: ["GridBased"]
+    costmap_update_timeout: 1.0
+    GridBased:
+      plugin: "nav2_navfn_planner::NavfnPlanner"
+      tolerance: 0.50
+      use_astar: true
+      allow_unknown: true
+
+smoother_server:
+  ros__parameters:
+    smoother_plugins: ["simple_smoother"]
+    simple_smoother:
+      plugin: "nav2_smoother::SimpleSmoother"
+      tolerance: 1.0e-10
+      max_its: 1000
+      do_refinement: True
+
+behavior_server:
+  ros__parameters:
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["spin", "backup", "drive_on_heading", "assisted_teleop", "wait"]
+    spin:
+      plugin: "nav2_behaviors::Spin"
+    backup:
+      plugin: "nav2_behaviors::BackUp"
+    drive_on_heading:
+      plugin: "nav2_behaviors::DriveOnHeading"
+    wait:
+      plugin: "nav2_behaviors::Wait"
+    assisted_teleop:
+      plugin: "nav2_behaviors::AssistedTeleop"
+    local_frame: odom
+    global_frame: map
+    robot_base_frame: base_link
+    transform_tolerance: 0.50
+    simulate_ahead_time: 1.0
+    max_rotational_vel: 0.16
+    min_rotational_vel: 0.06
+    rotational_acc_lim: 0.20
+
+waypoint_follower:
+  ros__parameters:
+    loop_rate: 20
+    stop_on_failure: false
+    action_server_result_timeout: 900.0
+    waypoint_task_executor_plugin: "wait_at_waypoint"
+    wait_at_waypoint:
+      plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+      enabled: True
+      waypoint_pause_duration: 200
+
+route_server:
+  ros__parameters:
+    boundary_radius_to_achieve_node: 1.0
+    radius_to_achieve_node: 2.0
+    smooth_corners: true
+    operations: ["AdjustSpeedLimit", "ReroutingService", "CollisionMonitor"]
+    ReroutingService:
+      plugin: "nav2_route::ReroutingService"
+    AdjustSpeedLimit:
+      plugin: "nav2_route::AdjustSpeedLimit"
+    CollisionMonitor:
+      plugin: "nav2_route::CollisionMonitor"
+      max_collision_dist: 3.0
+    edge_cost_functions: ["DistanceScorer", "CostmapScorer"]
+    DistanceScorer:
+      plugin: "nav2_route::DistanceScorer"
+    CostmapScorer:
+      plugin: "nav2_route::CostmapScorer"
+
+velocity_smoother:
+  ros__parameters:
+    smoothing_frequency: 20.0
+    stamp_smoothed_velocity_with_smoothing_time: False
+    scale_velocities: False
+    feedback: "OPEN_LOOP"
+    # Mở đầy đủ 3 bậc tự do [vx, vy, wz] với trần xoay êm <= 0.16 rad/s tránh văng hộp khỏi khung hình cam
+    max_velocity: [0.20, 0.14, 0.16]
+    min_velocity: [-0.11, -0.14, -0.16]
+    max_accel: [0.30, 0.24, 0.22]
+    max_decel: [-0.45, -0.40, -0.35]
+    odom_topic: "/odom"
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 1.0
+
+collision_monitor:
+  ros__parameters:
+    base_frame_id: "base_footprint"
+    odom_frame_id: "odom"
+    cmd_vel_in_topic: "cmd_vel_smoothed"
+    cmd_vel_out_topic: "cmd_vel"
+    state_topic: "collision_monitor_state"
+    transform_tolerance: 0.5
+    source_timeout: 1.5
+    base_shift_correction: True
+    stop_pub_timeout: 2.0
+    polygons: ["PolygonStop", "FootprintApproach"]
+    # Vòng 1: Đai dừng khẩn cấp bao trọn mũi (+30cm), góc phải HOME 2 (-22cm) & đuôi xe (-20cm);
+    # min_points: 3 chống phanh chết do 1 tia nhiễu đơn lẻ của LD14
+    PolygonStop:
+      type: "polygon"
+      points: "[[0.30, 0.16], [0.30, -0.22], [0.15, -0.22], [-0.20, -0.20], [-0.20, 0.20], [0.15, 0.20]]"
+      action_type: "stop"
+      min_points: 3
+      visualize: True
+      polygon_pub_topic: "polygon_stop"
+      enabled: True
+    # Vòng 2: Dự báo quét đa giác bất đối xứng 1.1s cho cả tiến, lùi & xoay
+    FootprintApproach:
+      type: "polygon"
+      action_type: "approach"
+      footprint_topic: "/local_costmap/published_footprint"
+      time_before_collision: 1.1
+      simulation_time_step: 0.06
+      min_points: 2
+      visualize: True
+      enabled: True
+    observation_sources: ["scan"]
+    scan:
+      type: "scan"
+      topic: "/scan"
+      min_height: 0.05
+      max_height: 2.0
+      enabled: True
+
+docking_server:
+  ros__parameters:
+    controller_frequency: 50.0
+    initial_perception_timeout: 5.0
+    wait_charge_timeout: 5.0
+    dock_approach_timeout: 30.0
+    undock_linear_tolerance: 0.05
+    undock_angular_tolerance: 0.1
+    max_retries: 3
+    base_frame: "base_link"
+    fixed_frame: "odom"
+    dock_backwards: false
+    dock_prestaging_tolerance: 0.5
+    dock_plugins: ["simple_charging_dock"]
+    simple_charging_dock:
+      plugin: "opennav_docking::SimpleChargingDock"
+      docking_threshold: 0.05
+      staging_x_offset: -0.7
+      use_external_detection_pose: true
+      use_battery_status: false
+      use_stall_detection: false
+      external_detection_timeout: 1.0
+      external_detection_translation_x: -0.18
+      external_detection_translation_y: 0.0
+      external_detection_rotation_roll: -1.57
+      external_detection_rotation_pitch: -1.57
+      external_detection_rotation_yaw: 0.0
+      filter_coef: 0.1
+    controller:
+      k_phi: 3.0
+      k_delta: 2.0
+      v_linear_min: 0.15
+      v_linear_max: 0.15
+      use_collision_detection: true
+      costmap_topic: "local_costmap/costmap_raw"
+      footprint_topic: "local_costmap/published_footprint"
+      transform_tolerance: 0.1
+      projection_time: 5.0
+      simulation_step: 0.1
+      dock_collision_threshold: 0.3
+
+slam_toolbox:
+  ros__parameters:
+    solver_plugin: solver_plugins::CeresSolver
+    ceres_linear_solver: SPARSE_NORMAL_CHOLESKY
+    ceres_preconditioner: SCHUR_JACOBI
+    ceres_trust_strategy: LEVENBERG_MARQUARDT
+    ceres_dogleg_type: TRADITIONAL_DOGLEG
+    ceres_loss_function: None
+
+    odom_frame: odom
+    map_frame: map
+    base_frame: base_footprint
+    scan_topic: /scan
+    use_map_saver: true
+    mode: mapping
+
+    debug_logging: false
+    throttle_scans: 1
+    transform_publish_period: 0.02
+    map_update_interval: 1.5
+    resolution: 0.03
+    restamp_tf: false
+    min_laser_range: 0.15
+    max_laser_range: 8.0
+    minimum_time_interval: 0.15
+    transform_timeout: 0.5
+    tf_buffer_duration: 30.0
+    stack_size_to_use: 40000000
+    enable_interactive_mode: true
+
+    use_scan_matching: true
+    use_scan_barycenter: true
+    minimum_travel_distance: 0.12
+    minimum_travel_heading: 0.10
+    check_min_dist_and_heading_precisely: false
+    scan_buffer_size: 12
+    scan_buffer_maximum_scan_distance: 8.0
+    link_match_minimum_response_fine: 0.12
+    link_scan_maximum_distance: 1.5
+    loop_search_maximum_distance: 3.0
+    do_loop_closing: true
+    loop_match_minimum_chain_size: 10
+    loop_match_maximum_variance_coarse: 3.0
+    loop_match_minimum_response_coarse: 0.35
+    loop_match_minimum_response_fine: 0.45
+    correlation_search_space_dimension: 0.5
+    correlation_search_space_resolution: 0.01
+    correlation_search_space_smear_deviation: 0.03

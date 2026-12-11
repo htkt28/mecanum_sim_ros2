@@ -1,14 +1,26 @@
 """Launch Nav2 stack (AMCL + MPPI Omni holonomic controller) and RViz2 for Mecanum robot."""
 
 import os
+import sys
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _fastdds_unicast import setup_fastdds_wifi_unicast  # noqa: E402, I100
+
+
+def _setup_real_wifi_dds(context, *_args, **_kwargs):
+    """Enable 26-port Wi-Fi unicast discovery automatically when use_sim_time is false."""
+    sim_val = LaunchConfiguration('use_sim_time').perform(context).strip().lower()
+    if sim_val in ('false', '0', 'no'):
+        return setup_fastdds_wifi_unicast()
+    return []
 
 
 def generate_launch_description():
@@ -68,7 +80,7 @@ def generate_launch_description():
             'use_sim_time': use_sim_time,
             'map': map_yaml_file,
             'params_file': params_file,
-            'slam': slam,
+            'slam': PythonExpression(["'True' if '", slam, "'.lower() == 'true' else 'False'"]),
             'autostart': autostart,
         }.items(),
     )
@@ -89,6 +101,7 @@ def generate_launch_description():
         declare_slam_cmd,
         declare_autostart_cmd,
         declare_rviz_cmd,
+        OpaqueFunction(function=_setup_real_wifi_dds),
         nav2_bringup_launch,
         node_rviz,
     ])

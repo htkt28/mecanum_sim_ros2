@@ -78,25 +78,40 @@ flowchart LR
 
 ```text
 mecanum_sim_ws/
-├── BAO_CAO_QUY_TRINH_VA_THUAT_TOAN_MECANUM.txt   # Thuyết minh chi tiết quy trình & thuật toán
-├── esp32_mecanum_firmware/                       # Firmware PlatformIO nạp cho vi điều khiển ESP32
-│   ├── platformio.ini                            # Cấu hình board esp32dev & thư viện phụ thuộc
-│   └── src/main.cpp                              # Code PID 4 bánh, Động học Mecanum, đọc Encoder & MPU6050
+├── arm_ctl.sh                                    # Lệnh nhanh Bật / Tắt / Ngắt khẩn cấp 0ms cánh tay 4-DOF
+├── deploy_pi5_arm.sh                             # Đồng bộ tự động ROS 2 + Model ONNX & nạp Firmware ESP32 qua Wi-Fi
+├── enable_astra_udev.sh                          # Cấp quyền udev mở kênh OpenNI2 16-bit IR Depth cho Astra Pro
+├── fix_usb_triet_de.sh                           # Tự động sửa quyền dialout & giải phóng xung đột cổng USB
+├── BAO_CAO_QUY_TRINH_VA_THUAT_TOAN_MECANUM.txt   # Thuyết minh chi tiết quy trình & thuật toán Mecanum/EKF/SLAM
+├── PHUONG_AN_TAY_MAY_GAP_VAT_MECANUM.md          # Thiết kế cơ khí, bảng DH, IK 4-DOF, HOME 1->HOME 2 & tiếp cận 20Hz
+├── TAI_LIEU_HUAN_LUYEN_MO_HINH_AI_YOLO.md        # Quy trình thu thập ảnh không dây, chia 70/15/15 & train YOLO11n
+├── esp32_mecanum_firmware/                       # Firmware PlatformIO chính (PID 4 bánh + IMU + Tay máy PCA9685 200Hz)
+│   ├── platformio.ini
+│   └── src/main.cpp
+├── esp32_arm_standalone_firmware/                # Firmware kiểm thử độc lập cánh tay 4-DOF trên PCA9685
 └── src/
+    ├── ros2_astra_camera/                        # Driver C++ OpenNI2 16-bit Depth cho camera Orbbec Astra Pro
     └── mecanum_description/
-        ├── config/                               # controllers.yaml, ekf.yaml, slam_params.yaml, nav2_params.yaml
+        ├── config/                               # ekf.yaml, slam_params.yaml, nav2_params(_dwb/_rpp).yaml
         ├── launch/
-        │   ├── real_robot.launch.py              # Khởi chạy Phần cứng thật trên Raspberry Pi 5 (Auto-USB)
-        │   ├── gazebo.launch.py                  # Khởi chạy Mô phỏng Gazebo Harmonic trên Laptop
-        │   ├── slam.launch.py                    # Khởi chạy SLAM Toolbox lập bản đồ (Sim & Real)
-        │   ├── navigation.launch.py              # Khởi chạy tự hành Nav2 đa hướng (Sim & Real)
-        │   └── display.launch.py                 # Kiểm tra mô hình 3D URDF trên RViz2
+        │   ├── real_robot.launch.py              # Khởi chạy Phần cứng thật trên Pi 5 (Auto-USB + enable_arm)
+        │   ├── box_arm_picker.launch.py          # Khởi chạy Phương án 3: AI + A* + Tay máy 4-DOF (Pi 5 & pi_viewer)
+        │   ├── auto_explore.launch.py            # Tự động khám phá biên Frontier + tránh vật cản + tự lưu bản đồ
+        │   ├── custom_object_follower.launch.py  # Phương án 2: Bám hộp màu (DWB 3-DOF / Nav2 DWB / A*)
+        │   ├── person_follower.launch.py         # Phương án 1: Bám người YOLO11n-pose + OSNet Re-ID + SFace
+        │   ├── collect_dataset.launch.py         # Thu thập dataset không dây Pi 5 -> Laptop (Gamma=155, flip 180°)
+        │   ├── gazebo.launch.py                  # Mô phỏng Gazebo Harmonic 3D
+        │   ├── slam.launch.py / navigation.launch.py / display.launch.py
+        │   └── _fastdds_unicast.py               # Tự động cấu hình FastDDS Unicast 26 cổng xuyên router Wi-Fi
+        ├── models/                               # custom_objects.onnx (YOLO11n 4 màu hộp), yolo11n-pose, OSNet, SFace
         ├── scripts/
-        │   └── esp32_bridge.py                   # Node cầu nối USB-Serial Pi 5 <-> ESP32 tích hợp khử trôi ZUPT
-        ├── maps/                                 # Bản đồ phòng mô phỏng (my_gazebo_map) & phòng thật (my_real_room)
-        ├── rviz/                                 # Cấu hình giao diện hiển thị RViz2
-        ├── urdf/                                 # robot_core.xacro (2 tầng), lidar.xacro, imu.xacro, ros2_control.xacro
-        └── worlds/obstacles.sdf                  # Môi trường mô phỏng 10m x 10m
+        │   ├── astra_box_arm_picker.py           # Node AI luồng nền + Tiếp cận Odom 20Hz + IK 4-DOF + HUD từ xa
+        │   ├── arm_control.py                    # CLI ROS 2 / Direct-USB bật tắt & ngắt khẩn cấp cánh tay
+        │   ├── esp32_bridge.py                   # Cầu nối USB-Serial không reset ESP32 + 4 hướng chuẩn chống trượt
+        │   ├── frontier_explorer.py              # Khám phá biên tự động & phối hợp nhường quyền gắp hộp
+        │   ├── astra_dataset_collector.py / local_yolo_labeler.py / train_custom_yolo.py
+        │   └── astra_person_tracker.py / astra_yolo_object_tracker.py / astra_object_follower.py
+        └── urdf/                                 # robot_core.xacro (thanh đỡ cam 23.5cm), arm_4dof.xacro, lidar, imu
 ```
 
 ---
@@ -171,14 +186,26 @@ Nhấn `Ctrl + C` dừng các node, sau đó gõ `sudo poweroff` trên SSH của
 
 ## 🦾 Thị Giác Máy Tính AI & Tay Máy Gắp Vật 4-DOF (`Orbbec Astra Pro` + `YOLO11n` + `PCA9685`)
 
-Dự án tích hợp 3 phương án độc lập sử dụng camera RGB-D **Orbbec Astra Pro**, mô hình tự huấn luyện **`custom_objects.onnx` (`YOLO11n`, `mAP@0.5 = 99.29%`)** và tay máy **4-DOF `RRRR` + Kẹp gắp** điều khiển qua mạch **PCA9685 (`SDA=21, SCL=27`, `200 Hz` S-Curve)**:
+Dự án tích hợp 3 phương án độc lập sử dụng camera RGB-D **Orbbec Astra Pro** (chế độ **Hybrid OpenNI2 16-bit IR Depth + V4L2 RGB Shadow-Lift `Gamma=155`**), mô hình tự huấn luyện **`custom_objects.onnx` (`YOLO11n`, chia chuẩn `70% Train / 15% Val / 15% Test`, `mAP@0.5 = 96.73%`)** và tay máy **4-DOF `RRRR` + Kẹp gắp** điều khiển qua mạch **PCA9685 (`SDA=21, SCL=27`, `200 Hz` S-Curve)**:
 
 * **Phương án 1 — Bám theo Người (`person_follower.launch.py`):** Nhận diện dáng người + định danh khuôn mặt SFace + Re-ID OSNet + điều khiển trượt đa hướng 3 bậc tự do có khiên LiDAR 360°.
-* **Phương án 2 — Bám theo Khối Hộp Màu Tự Huấn Luyện (`custom_object_follower.launch.py`):** Nhận diện 4 lớp hộp màu (`hop_do`, `hop_vang`, `hop_xanh_la`, `hop_xanh_bien`), khóa mục tiêu bằng Click chuột hoặc chuyển động 3D (`AutoMotion`), kết hợp bám đa hướng Mecanum.
-* **Phương án 3 — Tay Máy 4-DOF Tự Vươn & Gắp Hộp Trên Raspberry Pi 5 (`box_arm_picker.launch.py`):**
-  * **Cơ chế khởi động kép an toàn (`HOME 1` → `HOME 2`):** Băm xung luân phiên từng servo lên **`HOME 1` (`{90°, 90°, 90°, 90°, 90°}`)** → sau đó xoay `CH0 → 170°` ra mép ngoài rồi gập tuần tự `CH11 → 0°`, `CH7 → 180°`, `CH3 → 0°` về **`HOME 2` (Hình Vuông bên hông xe)** trong khi giữ nguyên trạng thái kẹp `CH15`.
-  * **Động học ngược giải tích 4-DOF (`Elbow-Up`) + Khiên chống va chạm 3D:** Tự động định vị hộp `4 × 4 cm` trên sàn (`cam_pitch_deg = 27.0°`), vươn lơ lửng theo hộp và gắp thu gọn về `HOME 2`; hỗ trợ xem HUD và điều khiển phím nóng từ xa trên Laptop (`camera_mode:=pi_viewer`).
+* **Phương án 2 — Bám theo Khối Hộp Màu Tự Huấn Luyện (`custom_object_follower.launch.py`):** Nhận diện 4 lớp hộp màu (`hop_do`, `hop_vang`, `hop_xanh_la`, `hop_xanh_bien`), hỗ trợ bộ điều khiển cục bộ **DWB 3-DOF / Nav2 DWB / A\***.
+* **Phương án 3 — Tay Máy 4-DOF Tự Tiếp Cận & Gắp Hộp Trên Raspberry Pi 5 (`box_arm_picker.launch.py`):**
+  * **Giá đỡ thanh ngang `23.5 cm` + Camera lật ngược `180°` (`rear_boom`):** Camera chúc `cam_pitch_deg = 45.0°` (`cam_yaw_deg = -1.5°`, `dx = -0.0977 m`, `dy = -0.0125 m`, `dz = +0.3070 m` so với $O_0$), tích hợp bù lệch ngang ngàm kẹp đơn **`grasp_y_offset_m = +0.020 m`** và mở quyền Depth 16-bit bằng `sudo bash ~/mecanum_sim_ws/enable_astra_udev.sh`.
+  * **Quy trình `HOME 1 → HOME 2` tuần tự chống chạm sàn (`{30°, 8°, 180°, 180°, 90°}`):** Lúc khởi động khóa `CH11 = 180°` và nhấc vai `CH3 → 90°` lên trước để thoát sàn lên `HOME 1` (`{90°, 90°, 90°, 90°}`); khi thu về `HOME 2` đi tuần tự từng khớp có dừng nghỉ `200–300 ms`: **`CH0(30°) → CH3(8°) → CH11(180°) → CH7(180°)`** rồi mới mở kẹp **`CH15(90°)`** (`min_z_floor >= 7.0 cm`).
+  * **Tách luồng suy luận nền `yolo_bg_worker` (`onnx_threads=2`) & Tiếp cận Odom `20 Hz` 4 hướng chuẩn:** Tách riêng luồng YOLO11n khỏi vòng điều khiển bánh xe `20 Hz` (`50 ms` thật), kết hợp `slew_limit_breakaway` (`vx >= 0.072 m/s`, `vy >= 0.082 m/s`) và chiếu Odom `40 Hz` liên tục giúp xe lướt một mạch vào vùng ngọt IK (`~22 cm`), phanh chính xác không vọt lố và chốt gắp nhanh sau `0.35 s`.
   * **Đồng bộ & nạp nhanh sang Pi 5:** `bash ~/mecanum_sim_ws/deploy_pi5_arm.sh`
+  * **Bật / Tắt / Ngắt khẩn cấp cánh tay từ bất kỳ Terminal nào (hoặc nút `TAY:ON`/`TAY:OFF` phím `[E]`, ngắt khẩn `[X]` trên HUD):**
+    ```bash
+    ~/mecanum_sim_ws/arm_ctl.sh off        # Gập êm về HOME 2 -> ngắt 16 kênh PWM & khóa OFF
+    ~/mecanum_sim_ws/arm_ctl.sh kill       # Ngắt khẩn cấp 0ms tại chỗ & khóa OFF (hoặc off --now)
+    ~/mecanum_sim_ws/arm_ctl.sh on         # Mở khóa & khởi động mượt HOME 1 -> HOME 2
+    ~/mecanum_sim_ws/arm_ctl.sh toggle     # Đảo trạng thái Bật <-> Tắt
+    ~/mecanum_sim_ws/arm_ctl.sh status     # Xem trạng thái tay máy hiện tại
+    # Hoặc tắt sẵn ngay lúc khởi chạy:
+    ros2 launch mecanum_description box_arm_picker.launch.py enable_arm:=false
+    ros2 launch mecanum_description real_robot.launch.py enable_arm:=false
+    ```
 
 ---
 

@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 
 import cv2
 
@@ -16,20 +17,45 @@ COLORS = [
 ]
 
 
+def detect_workspace_root(script_path: str = __file__) -> str:
+    """Resolve enclosing ROS 2 workspace root from either src/ or install/ layout."""
+    cur = os.path.dirname(os.path.abspath(script_path))
+    for _ in range(6):
+        if os.path.isdir(os.path.join(cur, 'src', 'mecanum_description')):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return os.path.expanduser('~/mecanum_sim_ws')
+
+
+def _seq_num(fname: str) -> int:
+    """Extract 4-digit capture index (e.g. hop_do_0405_123456.jpg -> 405)."""
+    m = re.search(r'_(\d{4,})_', fname)
+    return int(m.group(1)) if m else 0
+
+
 class LocalYoloLabeler:
     """Fast mouse-driven bounding box editor saving directly in YOLO format."""
 
-    def __init__(self, raw_dir: str) -> None:
-        """Load dataset directory and image list."""
+    def __init__(self, raw_dir: str, new_only: bool = False) -> None:
+        """Load dataset directory and image list (optionally jumping to newest batch)."""
         self.raw_dir = os.path.expanduser(raw_dir)
         self.img_dir = os.path.join(self.raw_dir, 'images')
         self.lbl_dir = os.path.join(self.raw_dir, 'labels')
         os.makedirs(self.img_dir, exist_ok=True)
         os.makedirs(self.lbl_dir, exist_ok=True)
 
-        self.images = sorted(
+        all_imgs = sorted(
             f for f in os.listdir(self.img_dir) if f.lower().endswith(('.jpg', '.png'))
         )
+        if new_only:
+            recent = [f for f in all_imgs if _seq_num(f) > 404]
+            self.images = recent if recent else all_imgs
+        else:
+            self.images = all_imgs
+
         if not self.images:
             raise SystemExit(
                 f'Chua co anh nao trong {self.img_dir}!\n'
@@ -37,6 +63,11 @@ class LocalYoloLabeler:
             )
 
         self.idx = 0
+        for idx_i, fn in enumerate(self.images):
+            if _seq_num(fn) > 404:
+                self.idx = idx_i
+                break
+
         self.active_cls = 0
         self.boxes: list[tuple[int, int, int, int, int]] = []
         self.cur_img = None
@@ -48,7 +79,7 @@ class LocalYoloLabeler:
         self.mouse_pt = (320, 240)
         self.win = (
             'Local YOLO Labeler '
-            '[1-4:Class | Drag:Draw | RClick:Del | D/Space:Next | A:Prev | Q:Exit]'
+            '[1-4:Class | Drag:Draw | RClick:Del | X:Bg | N:NewBatch | U:Unlabeled | Q:Exit]'
         )
 
     def _lbl_path(self, img_name: str) -> str:
@@ -63,7 +94,6 @@ class LocalYoloLabeler:
         self.cur_img = cv2.imread(fpath)
         self.img_h, self.img_w = self.cur_img.shape[:2]
 
-        # Tự gợi ý sẵn lớp bút vẽ dựa theo tên file ảnh (hop_do_..., hop_vang_...)
         for cid, cname in enumerate(CLASSES):
             if fname.startswith(f'{cname}_'):
                 self.active_cls = cid
@@ -113,7 +143,6 @@ class LocalYoloLabeler:
                 self.boxes.append((self.active_cls, x1, y1, x2, y2))
                 self._save_current()
         elif event == cv2.EVENT_RBUTTONDOWN:
-            # Xóa khung chứa điểm click chuột phải
             for i in range(len(self.boxes) - 1, -1, -1):
                 _, bx1, by1, bx2, by2 = self.boxes[i]
                 if bx1 <= x <= bx2 and by1 <= y <= by2:
@@ -130,8 +159,6 @@ class LocalYoloLabeler:
 
         while True:
             vis = self.cur_img.copy()
-
-            # Vẽ tia ngắm chữ thập mảnh hỗ trợ căn sát mép hộp
             mx, my = self.mouse_pt
             cv2.line(vis, (mx, 0), (mx, self.img_h), (150, 150, 150), 1)
             cv2.line(vis, (0, my), (self.img_w, my), (150, 150, 150), 1)
@@ -157,11 +184,11 @@ class LocalYoloLabeler:
                 f'Boxes: {len(self.boxes)} | Brush [{self.active_cls + 1}]: {cur_cname}'
             )
             hdr2 = (
-                '[1]hop_do [2]hop_vang [3]hop_xanh_la [4]hop_xanh_bien | '
-                '[X]Clear(Bg) [U]NextUnlabeled [A/D]Prev/Next [Q]Quit'
+                '[1-4]Color [X]Clear(Bg) [N]NextNew(>0404) [U]NextUnlabeled '
+                '[A/D]Prev/Next [Q]Quit'
             )
             cv2.putText(vis, hdr1, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.48, b_col, 2)
-            cv2.putText(vis, hdr2, (8, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (215, 215, 215), 1)
+            cv2.putText(vis, hdr2, (8, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (215, 215, 215), 1)
 
             cv2.imshow(self.win, vis)
             key = cv2.waitKey(15) & 0xFF
@@ -182,6 +209,13 @@ class LocalYoloLabeler:
             elif key in (ord('x'), ord('X')):
                 self.boxes.clear()
                 self._save_current()
+            elif key in (ord('n'), ord('N')):
+                for step in range(1, len(self.images) + 1):
+                    cand = (self.idx + step) % len(self.images)
+                    if _seq_num(self.images[cand]) > 404:
+                        self.idx = cand
+                        self._load_current()
+                        break
             elif key in (ord('u'), ord('U')):
                 for step in range(1, len(self.images) + 1):
                     cand = (self.idx + step) % len(self.images)
@@ -195,14 +229,20 @@ class LocalYoloLabeler:
 
 def main() -> None:
     """Parse CLI options and launch Local YOLO Labeler."""
+    ws_root = detect_workspace_root(__file__)
     parser = argparse.ArgumentParser(description='Local OpenCV YOLO Labeler')
     parser.add_argument(
         '--dir',
-        default='~/mecanum_sim_ws/custom_yolo_dataset/raw',
+        default=os.path.join(ws_root, 'custom_yolo_dataset', 'raw'),
         help='Raw dataset folder containing images/ and labels/',
     )
+    parser.add_argument(
+        '--new-only',
+        action='store_true',
+        help='Only list newly captured images (sequence > 0404) for quick review',
+    )
     args = parser.parse_args()
-    LocalYoloLabeler(args.dir).run()
+    LocalYoloLabeler(args.dir, new_only=args.new_only).run()
 
 
 if __name__ == '__main__':

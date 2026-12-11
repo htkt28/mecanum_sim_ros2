@@ -43,8 +43,21 @@ class LidarScanFilter(Node):
             '(ShadowRemoval + PlanarSmooth + ThinLegGuard)'
         )
 
+    @staticmethod
+    def _self_body_mask(xb: np.ndarray, yb: np.ndarray) -> np.ndarray:
+        """Mask out physical chassis, wheel fenders, front camera shelf, & HOME 2 folded arm."""
+        return (
+            ((xb >= -0.198) & (xb <= 0.205) & (np.abs(yb) <= 0.198))
+            | ((xb >= 0.080) & (xb <= 0.285) & (yb >= -0.150) & (yb <= 0.145))
+            | ((xb >= -0.165) & (xb <= 0.275) & (yb >= -0.248) & (yb <= -0.145))
+        )
+
     def filter_ranges(
-        self, raw_ranges: np.ndarray, raw_intensities: np.ndarray | None
+        self,
+        raw_ranges: np.ndarray,
+        raw_intensities: np.ndarray | None,
+        angle_min: float = -math.pi,
+        angle_inc: float = 0.0,
     ) -> np.ndarray:
         """Apply 4-stage vectorized filtering to a single 360-deg LaserScan array."""
         n = raw_ranges.size
@@ -63,8 +76,13 @@ class LidarScanFilter(Node):
 
         r = raw_ranges.astype(np.float64, copy=True)
 
-        # 1. Cổng lọc cự ly hợp lệ & cường độ phản xạ tối thiểu (loại nhiễu bụi lơ lửng)
+        # 1. Cổng lọc cự ly hợp lệ + loại bỏ phản xạ tự thân khung xe, giá cam & tay máy HOME 2
         valid = np.isfinite(r) & (r >= min_r) & (r <= max_r)
+        if angle_inc > 0.0:
+            angles = angle_min + np.arange(n, dtype=np.float64) * angle_inc
+            xb = -0.010 - r * np.cos(angles)
+            yb = -r * np.sin(angles)
+            valid &= ~self._self_body_mask(xb, yb)
         has_int = (
             raw_intensities is not None
             and raw_intensities.size == n
@@ -128,7 +146,7 @@ class LidarScanFilter(Node):
             s_next = np.roll(smoothed, -1)
             for i in range(n):
                 ri = smoothed[i]
-                if not (math.isfinite(ri) and ri <= leg_max_d):
+                if not (math.isfinite(ri) and 0.34 <= ri <= leg_max_d):
                     continue
                 # Nếu tia bên trái nhảy vọt ra nền xa (> ri + 0.25m) -> đệm 1 tia bảo vệ sườn trái
                 if (not math.isfinite(s_prev[i])) or (s_prev[i] > ri + leg_jump):
@@ -141,6 +159,11 @@ class LidarScanFilter(Node):
                     if out[right_idx] > ri + leg_jump:
                         out[right_idx] = ri + 0.01
             smoothed = out
+            if angle_inc > 0.0:
+                xb_s = -0.010 - smoothed * np.cos(angles)
+                yb_s = -smoothed * np.sin(angles)
+                in_self_s = np.isfinite(smoothed) & self._self_body_mask(xb_s, yb_s)
+                smoothed[in_self_s] = np.inf
 
         return smoothed.astype(np.float32)
 
@@ -152,7 +175,9 @@ class LidarScanFilter(Node):
             if len(msg.intensities) == len(msg.ranges)
             else None
         )
-        clean_r = self.filter_ranges(raw_r, raw_i)
+        clean_r = self.filter_ranges(
+            raw_r, raw_i, float(msg.angle_min), float(msg.angle_increment)
+        )
 
         out = LaserScan()
         out.header = msg.header

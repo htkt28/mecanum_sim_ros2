@@ -10,6 +10,7 @@ from ament_index_python.packages import get_package_share_directory
 import cv2
 from cv_bridge import CvBridge
 from geometry_msgs.msg import Point, PoseStamped, TransformStamped
+from nav_msgs.msg import Odometry
 import numpy as np
 import onnxruntime as ort
 import rclpy
@@ -90,13 +91,29 @@ def classify_object_color_and_feat(
     h_ch = hsv_core[:, :, 0]
     s_ch = hsv_core[:, :, 1]
     v_ch = hsv_core[:, :, 2]
+    b_c = core[:, :, 0].astype(np.int16)
+    g_c = core[:, :, 1].astype(np.int16)
+    r_c = core[:, :, 2].astype(np.int16)
 
-    colored = (s_ch >= 75) & (v_ch >= 55)
     counts = {
-        'DO': int(np.sum(colored & ((h_ch <= 10) | (h_ch >= 166)))),
-        'VANG': int(np.sum(colored & (h_ch >= 16) & (h_ch <= 36))),
-        'XANH_LA': int(np.sum(colored & (h_ch >= 37) & (h_ch <= 86))),
-        'XANH_DUONG': int(np.sum(colored & (h_ch >= 92) & (h_ch <= 136))),
+        'DO': int(
+            np.sum((s_ch >= 90) & (v_ch >= 45) & ((h_ch <= 10) | (h_ch >= 166)))
+        ),
+        'VANG': int(
+            np.sum((s_ch >= 95) & (v_ch >= 65) & (h_ch >= 16) & (h_ch <= 36))
+        ),
+        'XANH_LA': int(
+            np.sum(
+                (s_ch >= 90) & (v_ch >= 20) & (h_ch >= 37) & (h_ch <= 86)
+                & ((g_c - np.maximum(r_c, b_c)) >= 8)
+            )
+        ),
+        'XANH_DUONG': int(
+            np.sum(
+                (s_ch >= 85) & (v_ch >= 14) & (h_ch >= 88) & (h_ch <= 136)
+                & ((b_c - r_c) >= 6)
+            )
+        ),
         'TRANG': int(np.sum((s_ch < 48) & (v_ch >= 185))),
     }
     best_col, best_cnt = max(counts.items(), key=lambda kv: kv[1])
@@ -212,22 +229,41 @@ class AstraYoloObjectTracker(Node):
         self.declare_parameter('show_gui', True)
         self.declare_parameter('model_path', '')
         self.declare_parameter('classes_path', '')
-        self.declare_parameter('conf_thresh', 0.55)
+        self.declare_parameter('conf_thresh', 0.40)
+        self.declare_parameter('low_conf_thresh', 0.18)
+        self.declare_parameter('enable_hsv_fallback', True)
         self.declare_parameter('nms_thresh', 0.45)
         self.declare_parameter('target_class', 'ANY')
         self.declare_parameter('target_color', 'ANY')
         self.declare_parameter('auto_lock_moving', True)
+        self.declare_parameter('auto_lock_box', True)
         self.declare_parameter('motion_speed_thresh', 0.065)
-        self.declare_parameter('min_depth_m', 0.40)
-        self.declare_parameter('max_depth_m', 4.00)
+        self.declare_parameter('min_depth_m', 0.18)
+        self.declare_parameter('max_depth_m', 1.65)
+        self.declare_parameter('fallback_box_diag_m', 0.065)
         self.declare_parameter('optical_frame', 'camera_color_optical_frame')
+        self.declare_parameter('flip_camera_180', True)
+        self.declare_parameter('reacquire_timeout_sec', 25.0)
+        self.declare_parameter('cam_x_offset_m', 0.24)
+        self.declare_parameter('cam_y_offset_m', 0.036)
+        self.declare_parameter('cam_pitch_deg', 0.0)
 
         self.camera_mode = self.get_parameter('camera_mode').value
         self.use_compressed = self.get_parameter('use_compressed').value
-        self.show_gui = self.get_parameter('show_gui').value
+        self.show_gui = bool(self.get_parameter('show_gui').value)
+        if (
+            self.show_gui
+            and not os.environ.get('DISPLAY')
+            and not os.environ.get('WAYLAND_DISPLAY')
+        ):
+            self.show_gui = False
+            self.get_logger().info(
+                'Headless Pi 5 detected -> GUI disabled locally; publishing debug_image topics!'
+            )
         self.target_class = str(self.get_parameter('target_class').value).strip()
         self.target_color = str(self.get_parameter('target_color').value).strip().upper()
         self.auto_lock_moving = bool(self.get_parameter('auto_lock_moving').value)
+        self.auto_lock_box = bool(self.get_parameter('auto_lock_box').value)
 
         self.bridge = CvBridge()
         self.depth_img: np.ndarray | None = None
@@ -252,7 +288,7 @@ class AstraYoloObjectTracker(Node):
         self.tracks: dict[int, ObjectTrack3D] = {}
         self.next_id = 1
 
-        # Bộ nhớ vật thể đang khóa (chống nhảy sang các hộp giống nhau nằm cạnh)
+        # Bộ nhớ vật thể đang khóa + tọa độ thế giới Odom để bắt lại sau khi vòng qua vật cản
         self.locked_active = False
         self.locked_id = -1
         self.locked_cls_id = -1
@@ -262,10 +298,16 @@ class AstraYoloObjectTracker(Node):
         self.locked_last_pos: np.ndarray | None = None
         self.locked_last_vel = np.zeros(3, dtype=np.float64)
         self.locked_last_seen = 0.0
+        self.locked_world_xy: tuple[float, float] | None = None
+        self.odom_x = 0.0
+        self.odom_y = 0.0
+        self.odom_yaw = 0.0
+        self.odom_ready = False
+        self.last_ekf_t = 0.0
 
         self.window_name = (
             'Option 2: Custom YOLO Object Tracker '
-            '(Click: Lock | M: AutoMotion | F: Color | U: Unlock)'
+            '(Click: Lock | A: AutoBox | M: Motion | F: Color | U: Unlock)'
         )
         self.pending_click: tuple[int, int] | None = None
         self.pending_unlock = False
@@ -275,9 +317,17 @@ class AstraYoloObjectTracker(Node):
 
         self.target_pub = self.create_publisher(PoseStamped, '/target_object_pose', 10)
         self.debug_pub = self.create_publisher(Image, '/custom_object_tracker/debug_image', 5)
+        self.debug_comp_pub = self.create_publisher(
+            CompressedImage, '/custom_object_tracker/debug_image/compressed', 5
+        )
         self.marker_pub = self.create_publisher(MarkerArray, '/custom_object_tracker/markers', 5)
         self.status_pub = self.create_publisher(String, '/custom_object_tracker/status', 5)
         self.tf_broadcaster = TransformBroadcaster(self)
+
+        self.odom_sub = self.create_subscription(Odometry, '/odom', self._ekf_odom_cb, 20)
+        self.wheel_odom_sub = self.create_subscription(
+            Odometry, '/wheel/odom', self._wheel_odom_cb, 20
+        )
 
         self.cmd_sub = self.create_subscription(
             String, '/custom_object_tracker/cmd', self.cmd_cb, 10
@@ -380,18 +430,83 @@ class AstraYoloObjectTracker(Node):
         self.pending_click = (int(msg.x), int(msg.y))
 
     def info_cb(self, msg: CameraInfo) -> None:
-        """Store Astra camera intrinsics."""
+        """Store Astra camera intrinsics scaled to 640x480 and mirrored if flipped 180 deg."""
         if not self.intrinsics_ready and len(msg.k) >= 6 and msg.k[0] > 0.0:
-            self.fx = float(msg.k[0])
-            self.fy = float(msg.k[4])
-            self.cx = float(msg.k[2])
-            self.cy = float(msg.k[5])
+            w_ref = float(msg.width) if msg.width > 0 else 640.0
+            h_ref = float(msg.height) if msg.height > 0 else 480.0
+            sx = 640.0 / w_ref
+            sy = 480.0 / h_ref
+            self.fx = float(msg.k[0]) * sx
+            self.fy = float(msg.k[4]) * sy
+            cx_s = float(msg.k[2]) * sx
+            cy_s = float(msg.k[5]) * sy
+            if bool(self.get_parameter('flip_camera_180').value):
+                cx_s = 639.0 - cx_s
+                cy_s = 479.0 - cy_s
+            self.cx = cx_s
+            self.cy = cy_s
             self.intrinsics_ready = True
 
+    def _ekf_odom_cb(self, msg: Odometry) -> None:
+        """Store latest robot pose from /odom for occlusion re-identification."""
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        self.odom_x = float(p.x)
+        self.odom_y = float(p.y)
+        self.odom_yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+        )
+        self.odom_ready = True
+        self.last_ekf_t = time.monotonic()
+
+    def _wheel_odom_cb(self, msg: Odometry) -> None:
+        """Fallback to /wheel/odom when /odom is inactive."""
+        if (time.monotonic() - self.last_ekf_t) < 0.45:
+            return
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        self.odom_x = float(p.x)
+        self.odom_y = float(p.y)
+        self.odom_yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+        )
+        self.odom_ready = True
+
+    def _cam_to_world_xy(self, pos_opt: np.ndarray) -> tuple[float, float]:
+        """Convert camera optical (X right, Y down, Z forward) into world (Xw, Yw)."""
+        cam_dx = float(self.get_parameter('cam_x_offset_m').value)
+        cam_dy = float(self.get_parameter('cam_y_offset_m').value)
+        pitch_rad = math.radians(float(self.get_parameter('cam_pitch_deg').value))
+        xb = (
+            float(pos_opt[2]) * math.cos(pitch_rad)
+            - float(pos_opt[1]) * math.sin(pitch_rad)
+            + cam_dx
+        )
+        yb = -float(pos_opt[0]) + cam_dy
+        cy = math.cos(self.odom_yaw)
+        sy = math.sin(self.odom_yaw)
+        return (self.odom_x + xb * cy - yb * sy, self.odom_y + xb * sy + yb * cy)
+
+    def _world_to_cam_xz(self, xw: float, yw: float) -> tuple[float, float]:
+        """Project remembered world (Xw, Yw) back into expected camera (X_opt, Z_opt)."""
+        cam_dx = float(self.get_parameter('cam_x_offset_m').value)
+        cam_dy = float(self.get_parameter('cam_y_offset_m').value)
+        cp = max(0.35, math.cos(math.radians(float(self.get_parameter('cam_pitch_deg').value))))
+        dx = xw - self.odom_x
+        dy = yw - self.odom_y
+        cy = math.cos(self.odom_yaw)
+        sy = math.sin(self.odom_yaw)
+        xb = dx * cy + dy * sy
+        yb = -dx * sy + dy * cy
+        return (-(yb - cam_dy), (xb - cam_dx) / cp)
+
     def depth_cb(self, msg: Image) -> None:
-        """Store latest depth image."""
+        """Store latest depth image (rotating 180 deg if mounted upside-down)."""
         try:
-            self.depth_img = self.bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+            d_img = self.bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+            if bool(self.get_parameter('flip_camera_180').value):
+                d_img = cv2.rotate(d_img, cv2.ROTATE_180)
+            self.depth_img = d_img
         except Exception as exc:
             self.get_logger().warn(f'Depth error: {exc}', throttle_duration_sec=5.0)
 
@@ -441,6 +556,11 @@ class AstraYoloObjectTracker(Node):
         pred = out.T
 
         conf_th = float(self.get_parameter('conf_thresh').value)
+        low_th = (
+            min(conf_th, float(self.get_parameter('low_conf_thresh').value))
+            if self.is_custom_model
+            else conf_th
+        )
         nms_th = float(self.get_parameter('nms_thresh').value)
 
         cls_scores = pred[:, 4:]
@@ -449,9 +569,9 @@ class AstraYoloObjectTracker(Node):
 
         # Ở chế độ model demo COCO, bỏ qua lớp 'person' (id=0) để tập trung bắt đồ vật/hộp
         if not self.is_custom_model:
-            mask = (confs >= conf_th) & (cls_ids != 0)
+            mask = (confs >= low_th) & (cls_ids != 0)
         else:
-            mask = confs >= conf_th
+            mask = confs >= low_th
 
         if not np.any(mask):
             return []
@@ -474,17 +594,106 @@ class AstraYoloObjectTracker(Node):
             [float(x1[i]), float(y1[i]), float(x2[i] - x1[i]), float(y2[i] - y1[i])]
             for i in range(len(cand_conf))
         ]
-        idxs = cv2.dnn.NMSBoxes(nms_in, cand_conf.tolist(), conf_th, nms_th)
+        idxs = cv2.dnn.NMSBoxes(nms_in, cand_conf.tolist(), low_th, nms_th)
         if len(idxs) == 0:
             return []
 
+        expected_col = {0: 'DO', 1: 'VANG', 2: 'XANH_LA', 3: 'XANH_DUONG'}
         results = []
         for i in np.array(idxs).flatten():
-            if (x2[i] - x1[i]) < 16.0 or (y2[i] - y1[i]) < 16.0:
+            wi = float(x2[i] - x1[i])
+            hi = float(y2[i] - y1[i])
+            clipped = (x1[i] <= 8.0) or (x2[i] >= 631.0) or (y1[i] <= 8.0) or (y2[i] >= 471.0)
+            min_sz_ok = (wi >= 8.0 and hi >= 8.0 and max(wi, hi) >= 12.0) if clipped else (
+                wi >= 10.0 and hi >= 10.0
+            )
+            if not min_sz_ok:
                 continue
             box = np.array([x1[i], y1[i], x2[i], y2[i]], dtype=np.float32)
-            results.append((box, int(cand_cls[i]), float(cand_conf[i])))
+            cf = float(cand_conf[i])
+            ci = int(cand_cls[i])
+            if cf < conf_th:
+                det_col, _ = classify_object_color_and_feat(bgr_640x480, box)
+                if det_col == 'KHAC' or (ci in expected_col and det_col != expected_col[ci]):
+                    continue
+            results.append((box, ci, cf))
         return results
+
+    def _detect_hsv_box_fallback(
+        self, bgr: np.ndarray, existing: list[tuple[np.ndarray, int, float]]
+    ) -> list[tuple[np.ndarray, int, float]]:
+        """Detect compact saturated colored cubes in dim/backlit indoor light."""
+        if not self.is_custom_model or not bool(self.get_parameter('enable_hsv_fallback').value):
+            return []
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        b_ch = bgr[:, :, 0].astype(np.int16)
+        g_ch = bgr[:, :, 1].astype(np.int16)
+        r_ch = bgr[:, :, 2].astype(np.int16)
+        kern = np.ones((3, 3), dtype=np.uint8)
+        specs = [
+            (
+                0,
+                [((0, 125, 50), (10, 255, 255)), ((166, 125, 50), (179, 255, 255))],
+                (r_ch - np.maximum(g_ch, b_ch)) >= 25,
+            ),
+            (
+                1,
+                [((17, 135, 90), (34, 255, 255))],
+                (np.minimum(r_ch, g_ch) - b_ch) >= 35,
+            ),
+            (
+                2,
+                [((40, 105, 22), (85, 255, 255))],
+                (g_ch - np.maximum(r_ch, b_ch)) >= 10,
+            ),
+            (
+                3,
+                [((88, 95, 15), (135, 255, 255))],
+                (b_ch - r_ch) >= 7,
+            ),
+        ]
+        added: list[tuple[np.ndarray, int, float]] = []
+        for cls_id, ranges, dom_mask in specs:
+            if cls_id >= len(self.class_names):
+                continue
+            mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
+            for lo, hi in ranges:
+                mask |= cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
+            mask &= dom_mask.astype(np.uint8) * 255
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kern)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kern)
+            cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for cnt in cnts:
+                area = float(cv2.contourArea(cnt))
+                if not (160.0 <= area <= 28000.0):
+                    continue
+                bx, by, bw, bh = cv2.boundingRect(cnt)
+                if (by + bh) < 130:
+                    continue
+                clipped = (bx <= 4) or (bx + bw >= 635) or (by <= 4) or (by + bh >= 475)
+                if not clipped and (bw < 13 or bh < 13):
+                    continue
+                if clipped and max(bw, bh) < 14:
+                    continue
+                if bw > 230 or bh > 230:
+                    continue
+                aspect = float(bw) / max(1.0, float(bh))
+                min_asp, max_asp = (0.32, 3.0) if clipped else (0.48, 2.10)
+                if not (min_asp <= aspect <= max_asp):
+                    continue
+                solidity = area / max(1.0, float(bw * bh))
+                if solidity < 0.54:
+                    continue
+                cand_box = np.array(
+                    [float(bx), float(by), float(bx + bw), float(by + bh)], dtype=np.float32
+                )
+                if any(box_iou(cand_box, ex[0]) > 0.22 for ex in existing + added):
+                    continue
+                col_chk, _ = classify_object_color_and_feat(bgr, cand_box)
+                if col_chk == 'KHAC':
+                    continue
+                added.append((cand_box, cls_id, min(0.62, 0.35 + 0.30 * solidity)))
+        return added
 
     def _measure_object_3d(
         self, box: np.ndarray
@@ -520,8 +729,16 @@ class AstraYoloObjectTracker(Node):
 
         # Dự phòng vùng mù cự ly gần (< 0.58m) của cảm biến hồng ngoại Astra Pro hoặc chế độ Webcam
         if z_m is None:
-            diag_px = max(20.0, math.hypot(float(x2 - x1), float(y2 - y1)))
-            z_m = float(np.clip(0.11 * self.fx / diag_px, 0.25, 3.5))
+            fb_diag = float(self.get_parameter('fallback_box_diag_m').value)
+            bw_px = max(4.0, float(x2 - x1))
+            bh_px = max(4.0, float(y2 - y1))
+            clipped = (x1 <= 6.0) or (x2 >= 633.0) or (y1 <= 6.0) or (y2 >= 473.0)
+            diag_px = (
+                max(16.0, 1.4142 * max(bw_px, bh_px))
+                if clipped
+                else max(16.0, math.hypot(bw_px, bh_px))
+            )
+            z_m = float(np.clip(fb_diag * self.fx / diag_px, 0.18, 3.5))
 
         x_m = (float(cu) - self.cx) * z_m / self.fx
         y_m = (float(cv) - self.cy) * z_m / self.fy
@@ -540,7 +757,7 @@ class AstraYoloObjectTracker(Node):
         return True
 
     def _lock_onto_track(self, tr: ObjectTrack3D, now: float, reason: str) -> None:
-        """Lock onto a specific 3D object track."""
+        """Lock onto a specific 3D object track and store its Odom world position."""
         self.locked_active = True
         self.locked_id = tr.id
         self.locked_cls_id = tr.cls_id
@@ -550,18 +767,25 @@ class AstraYoloObjectTracker(Node):
         self.locked_last_pos = tr.pos.copy()
         self.locked_last_vel = tr.vel.copy()
         self.locked_last_seen = now
+        self.locked_world_xy = self._cam_to_world_xy(tr.pos)
         self.get_logger().info(
             f'[{reason}] LOCKED #{tr.id} ({tr.cls_name} - {tr.color_name}) @ Z={tr.pos[2]:.2f}m'
         )
 
     def _unlock_target(self) -> None:
-        """Clear active object lock."""
+        """Clear active object lock and notify follower to stop immediately."""
         if self.locked_active:
             self.get_logger().info('Object target UNLOCKED.')
+            stop_msg = PoseStamped()
+            stop_msg.header.stamp = self.get_clock().now().to_msg()
+            stop_msg.header.frame_id = str(self.get_parameter('optical_frame').value)
+            stop_msg.pose.position.z = -1.0
+            self.target_pub.publish(stop_msg)
         self.locked_active = False
         self.locked_id = -1
         self.locked_feat = None
         self.locked_last_pos = None
+        self.locked_world_xy = None
 
     def _update_tracks(self, detections: list[dict], now: float) -> None:
         """Associate current YOLO object detections to 3D ObjectTracks."""
@@ -627,41 +851,73 @@ class AstraYoloObjectTracker(Node):
             if best_tr is not None:
                 self._lock_onto_track(best_tr, now, 'CLICK-LOCK')
 
-        # 2. Nếu đã khóa mục tiêu -> Giữ chặt quyền sở hữu quỹ đạo 3D (không nhảy sang hộp cạnh)
+        # 2. Nếu đã khóa mục tiêu -> Giữ quyền sở hữu & tự bắt lại sau khi vòng tránh vật cản
         if self.locked_active:
             dt_lost = now - self.locked_last_seen
+            reacq_lim = float(self.get_parameter('reacquire_timeout_sec').value)
             if self.locked_id in self.tracks and self.tracks[self.locked_id].matched_this_frame:
                 cur = self.tracks[self.locked_id]
                 pred_p = self.locked_last_pos + self.locked_last_vel * min(0.35, dt_lost)
-                if float(np.linalg.norm(cur.pos - pred_p)) < 0.50:
+                if float(np.linalg.norm(cur.pos - pred_p)) < 0.55:
                     self.locked_last_pos = cur.pos.copy()
                     self.locked_last_vel = cur.vel.copy()
                     self.locked_last_seen = now
+                    self.locked_world_xy = self._cam_to_world_xy(cur.pos)
                     return cur
 
-            # Tìm lại trong vùng lân cận nếu bị che khuất ngắn (< 1.5s)
-            if dt_lost < 1.5 and self.locked_last_pos is not None and self.locked_feat is not None:
+            # Tìm lại vật thể khuất sau vật cản (tới 25s nhờ dự đoán Odom + màu + đặc trưng)
+            if dt_lost <= reacq_lim and self.locked_feat is not None:
                 best_re = None
-                best_sc = -1.0
+                best_sc = -1e9
+                pred_xz = (
+                    self._world_to_cam_xz(*self.locked_world_xy)
+                    if (self.odom_ready and self.locked_world_xy is not None)
+                    else None
+                )
                 for tr in visible:
-                    if tr.cls_id != self.locked_cls_id:
+                    same_cls = (tr.cls_id == self.locked_cls_id)
+                    same_col = (
+                        self.locked_color == 'KHAC'
+                        or tr.color_name == self.locked_color
+                        or (dt_lost < 1.5 and tr.color_name == 'KHAC')
+                    )
+                    if not (same_cls or (self.is_custom_model and same_col)):
                         continue
-                    if self.locked_color != 'KHAC' and tr.color_name not in (
-                        self.locked_color, 'KHAC'
-                    ):
+                    if not same_col:
                         continue
-                    dist = float(np.linalg.norm(tr.pos - self.locked_last_pos))
                     f_sim = float(np.dot(self.locked_feat, tr.feat))
-                    if dist < 0.45 and f_sim >= 0.72:
-                        sc = f_sim - 0.5 * dist
-                        if sc > best_sc:
-                            best_sc = sc
-                            best_re = tr
+                    if dt_lost < 1.5 and self.locked_last_pos is not None:
+                        dist = float(np.linalg.norm(tr.pos - self.locked_last_pos))
+                        if dist < 0.55 and f_sim >= 0.65:
+                            sc = f_sim - 0.45 * dist
+                            if sc > best_sc:
+                                best_sc = sc
+                                best_re = tr
+                    else:
+                        if pred_xz is not None:
+                            d_odom = math.hypot(
+                                float(tr.pos[0]) - pred_xz[0], float(tr.pos[2]) - pred_xz[1]
+                            )
+                        else:
+                            d_odom = 0.40
+                        if (d_odom < 1.35 and f_sim >= 0.52) or f_sim >= 0.64:
+                            sc = f_sim - 0.25 * min(1.5, d_odom)
+                            if sc > best_sc:
+                                best_sc = sc
+                                best_re = tr
                 if best_re is not None:
                     self.locked_id = best_re.id
                     self.locked_last_pos = best_re.pos.copy()
+                    self.locked_last_vel = best_re.vel.copy()
                     self.locked_last_seen = now
+                    self.locked_world_xy = self._cam_to_world_xy(best_re.pos)
+                    self.get_logger().info(
+                        f'[RE-ACQUIRED after {dt_lost:.1f}s] #{best_re.id} '
+                        f'({best_re.cls_name}) @ Z={best_re.pos[2]:.2f}m'
+                    )
                     return best_re
+            elif dt_lost > reacq_lim:
+                self._unlock_target()
             return None
 
         # 3. Nếu chưa khóa & bật Auto-Motion -> Tự động bắt hộp phù hợp bộ lọc bắt đầu di chuyển!
@@ -674,6 +930,14 @@ class AstraYoloObjectTracker(Node):
                 moving_cands.sort(key=lambda t: t.speed_3d, reverse=True)
                 self._lock_onto_track(moving_cands[0], now, 'MOTION-LOCK')
                 return moving_cands[0]
+
+        # 4. Với mô hình hộp chuyên dụng & bật Auto-Box -> Tự bắt hộp gần nhất phù hợp màu lọc!
+        if self.is_custom_model and self.auto_lock_box:
+            box_cands = [tr for tr in visible if tr.hits >= 2 and self._matches_filter(tr)]
+            if box_cands:
+                box_cands.sort(key=lambda t: float(t.pos[2]))
+                self._lock_onto_track(box_cands[0], now, 'AUTO-BOX')
+                return box_cands[0]
 
         return None
 
@@ -688,12 +952,16 @@ class AstraYoloObjectTracker(Node):
         bgr = cv2.resize(raw_bgr, (640, 480)) if (
             raw_bgr.shape[1] != 640 or raw_bgr.shape[0] != 480
         ) else raw_bgr
+        if bool(self.get_parameter('flip_camera_180').value):
+            bgr = cv2.rotate(bgr, cv2.ROTATE_180)
 
         yolo_dets = self._detect_yolo_objects(bgr)
+        yolo_dets.extend(self._detect_hsv_box_fallback(bgr, yolo_dets))
+        max_det_z = float(self.get_parameter('max_depth_m').value)
         detections = []
         for box, cls_id, conf in yolo_dets:
             pos_3d, c_px, w_m, h_m = self._measure_object_3d(box)
-            if pos_3d is None:
+            if pos_3d is None or float(pos_3d[2]) > max_det_z:
                 continue
             cls_name = (
                 self.class_names[cls_id]
@@ -769,7 +1037,8 @@ class AstraYoloObjectTracker(Node):
         clr.action = Marker.DELETEALL
         markers.markers.append(clr)
 
-        for tr in visible:
+        visible_sorted = sorted(visible, key=lambda t: float(t.box[0]))
+        for vis_idx, tr in enumerate(visible_sorted):
             is_locked = locked_tr is not None and tr.id == locked_tr.id
             x1, y1, x2, y2 = [int(round(v)) for v in tr.box]
             col, txt_col, rgb_3d = BOX_COLOR_THEME.get(
@@ -790,15 +1059,19 @@ class AstraYoloObjectTracker(Node):
                 cx_i, cy_i = tr.center_px
                 cv2.circle(vis, (cx_i, cy_i), 8, (255, 255, 255), 2)
 
-            prefix = 'LOCKED' if is_locked else f'#{tr.id}'
-            conf_pct = int(round(tr.conf * 100.0))
-            lbl = f'{prefix} {tr.cls_name} ({conf_pct}%) | {tr.pos[2]:.2f}m'
-            (tw, th), _ = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.46, 2)
-            ly = max(th + 8, y1)
-            cv2.rectangle(vis, (x1, ly - th - 8), (x1 + tw + 8, ly), col, -1)
+            if is_locked:
+                conf_pct = int(round(tr.conf * 100.0))
+                lbl = f'LOCKED {tr.cls_name} ({conf_pct}%) | {tr.pos[2]:.2f}m'
+            else:
+                lbl = f'#{tr.id} {tr.color_name} {tr.pos[2]:.2f}m'
+            (tw, th), _ = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 2)
+            stagger = (vis_idx % 2) * (th + 10) if not is_locked else (2 * (th + 10))
+            ly = max(th + 8, y1 - stagger)
+            lx = int(np.clip(x1, 2, max(2, 636 - tw - 8)))
+            cv2.rectangle(vis, (lx, ly - th - 6), (lx + tw + 8, ly), col, -1)
             cv2.putText(
-                vis, lbl, (x1 + 4, ly - 5),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.46, txt_col, 2,
+                vis, lbl, (lx + 4, ly - 4),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.44, txt_col, 2,
             )
 
             mk = Marker()
@@ -853,6 +1126,14 @@ class AstraYoloObjectTracker(Node):
         out_img.header.frame_id = opt_frame
         self.debug_pub.publish(out_img)
 
+        ok_jpg, buf_jpg = cv2.imencode('.jpg', vis, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+        if ok_jpg:
+            comp = CompressedImage()
+            comp.header = out_img.header
+            comp.format = 'jpeg'
+            comp.data = buf_jpg.tobytes()
+            self.debug_comp_pub.publish(comp)
+
         if self.show_gui:
             if not self.gui_ready:
                 cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
@@ -863,6 +1144,8 @@ class AstraYoloObjectTracker(Node):
             key = cv2.waitKey(1) & 0xFF
             if key in (ord('u'), ord('U'), 27):
                 self.pending_unlock = True
+            elif key in (ord('a'), ord('A')):
+                self.auto_lock_box = not self.auto_lock_box
             elif key in (ord('m'), ord('M')):
                 self.auto_lock_moving = not self.auto_lock_moving
             elif key in (ord('f'), ord('F')):

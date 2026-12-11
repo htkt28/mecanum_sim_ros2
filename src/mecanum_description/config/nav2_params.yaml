@@ -67,14 +67,15 @@ bt_navigator:
 
 controller_server:
   ros__parameters:
-    controller_frequency: 20.0
+    # 16 Hz (model_dt = 0.0625s khớp tuyệt đối 1/16) giúp Pi 5 nhẹ CPU ~40% khi chạy cùng YOLO11n + SLAM
+    controller_frequency: 16.0
     # Tăng lên 0.50s phù hợp với tần số quét 6Hz (chu kỳ ~0.167s) của LiDAR LD14
     costmap_update_timeout: 0.50
     min_x_velocity_threshold: 0.001
     # Mở khóa ngưỡng vận tốc trục Y (mặc định Nav2 để 0.5 làm triệt tiêu chuyển động trượt ngang)
     min_y_velocity_threshold: 0.001
     min_theta_velocity_threshold: 0.001
-    failure_tolerance: 0.3
+    failure_tolerance: 1.2
     progress_checker_plugins: ["progress_checker"]
     goal_checker_plugins: ["general_goal_checker"]
     controller_plugins: ["FollowPath"]
@@ -83,7 +84,7 @@ controller_server:
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
       required_movement_radius: 0.3
-      movement_time_allowance: 10.0
+      movement_time_allowance: 20.0
 
     general_goal_checker:
       stateful: True
@@ -91,31 +92,33 @@ controller_server:
       xy_goal_tolerance: 0.15
       yaw_goal_tolerance: 0.15
 
-    # Bộ điều khiển dự báo MPPI chế độ Omni (Holonomic Mecanum)
+    # Bộ điều khiển dự báo MPPI chế độ Omni (Holonomic Mecanum) tinh chỉnh sâu cho ngõ hẹp & xoay êm
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
       motion_model: "Omni"
-      time_steps: 56
-      model_dt: 0.05
-      batch_size: 2000
-      ax_max: 0.6
-      ax_min: -0.8
-      ay_max: 0.6
-      ay_min: -0.8
-      az_max: 1.0
-      vx_std: 0.2
-      vy_std: 0.2
-      wz_std: 0.3
-      vx_max: 0.5
-      vx_min: -0.5
-      vy_max: 0.5
-      wz_max: 1.0
-      iteration_count: 1
-      prune_distance: 1.7
+      time_steps: 38
+      model_dt: 0.0625
+      batch_size: 1100
+      # Gia tốc MPPI đối xứng & đủ lớn (>= 1.5 * std / model_dt) để không bóp nghẹt lấy mẫu Gaussian ở t=0;
+      # velocity_smoother (0.30/0.24/0.22) + esp32_bridge sẽ làm mượt gia tốc thực tế xuống 4 bánh (0 trượt).
+      ax_max: 2.2
+      ax_min: -2.2
+      ay_max: 1.8
+      ay_min: -1.8
+      az_max: 1.6
+      vx_std: 0.09
+      vy_std: 0.08
+      wz_std: 0.07
+      vx_max: 0.20
+      vx_min: -0.11
+      vy_max: 0.14
+      wz_max: 0.14
+      iteration_count: 2
+      prune_distance: 1.5
       transform_tolerance: 0.5
-      temperature: 0.3
-      gamma: 0.015
-      visualize: true
+      temperature: 0.25
+      gamma: 0.020
+      visualize: false
       regenerate_noises: true
       TrajectoryVisualizer:
         trajectory_step: 5
@@ -123,60 +126,66 @@ controller_server:
       critics: [
         "ConstraintCritic", "CostCritic", "GoalCritic",
         "GoalAngleCritic", "PathAlignCritic", "PathFollowCritic",
-        "PathAngleCritic", "TwirlingCritic"
+        "PathAngleCritic", "PreferForwardCritic", "TwirlingCritic"
       ]
       ConstraintCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 4.0
+        cost_weight: 4.5
       GoalCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0
-        threshold_to_consider: 1.4
+        cost_weight: 5.5
+        threshold_to_consider: 1.2
       GoalAngleCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 3.0
-        threshold_to_consider: 0.5
+        cost_weight: 5.5
+        threshold_to_consider: 0.55
+      PreferForwardCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 7.5
+        threshold_to_consider: 0.45
       CostCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 6.5
+        cost_weight: 8.5
         near_collision_cost: 253
-        critical_cost: 350.0
+        critical_cost: 420.0
         consider_footprint: true
         collision_cost: 1000000.0
-        near_goal_distance: 1.0
+        # Chỉ bỏ inflation trong 35cm cuối quanh đích (thay vì 1.0m) để giữ tránh tường chặt trong phòng hẹp
+        near_goal_distance: 0.35
         trajectory_point_step: 1
       PathAlignCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 12.0
+        cost_weight: 13.0
         max_path_occupancy_ratio: 0.05
-        trajectory_point_step: 4
-        threshold_to_consider: 0.5
-        offset_from_furthest: 20
+        trajectory_point_step: 3
+        threshold_to_consider: 0.45
+        offset_from_furthest: 16
         use_path_orientations: false
       PathFollowCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0
+        cost_weight: 6.0
         offset_from_furthest: 5
-        threshold_to_consider: 1.4
+        threshold_to_consider: 1.2
       PathAngleCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 2.0
+        cost_weight: 4.5
         offset_from_furthest: 4
-        threshold_to_consider: 0.5
-        max_angle_to_furthest: 1.0
-        # mode 2: Cho phép xe giữ hướng linh hoạt để tận dụng trượt ngang đa hướng
-        mode: 2
+        threshold_to_consider: 0.45
+        max_angle_to_furthest: 0.55
+        # mode 0: Ưu tiên xoay hướng thẳng mũi xe theo đường dẫn (hạn chế trôi chéo 45° gây mất lực 2 bánh)
+        mode: 0
       TwirlingCritic:
         enabled: true
         twirling_cost_power: 1
-        twirling_cost_weight: 10.0
+        twirling_cost_weight: 6.0
 
 local_costmap:
   local_costmap:
@@ -190,8 +199,8 @@ local_costmap:
       height: 3
       # Độ phân giải mịn 2.5cm/ô giữ vững chân bàn mảnh (3-4cm) không bị tia bên cạnh xóa mất
       resolution: 0.025
-      # Bao chữ nhật bảo vệ cả 4 bánh xe + cụm giá đỡ tay máy (+7cm) & khung Camera (+4cm -> +0.27m ở mũi xe)
-      footprint: "[[0.27, 0.18], [0.27, -0.18], [-0.18, -0.18], [-0.18, 0.18]]"
+      # Bao bất đối xứng 6 đỉnh bảo vệ trọn 4 bánh xe (-21cm đuôi, ±21cm hông) + cụm cam & tay gắp thò trước (+32cm mũi, -23cm góc phải HOME 2)
+      footprint: "[[0.32, 0.17], [0.32, -0.23], [0.16, -0.23], [-0.21, -0.21], [-0.21, 0.21], [0.16, 0.21]]"
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
@@ -199,8 +208,9 @@ local_costmap:
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
+        footprint_clearing_enabled: True
         combination_method: 1
-        observation_sources: scan
+        observation_sources: scan box_cloud
         scan:
           topic: /scan
           max_obstacle_height: 2.0
@@ -212,10 +222,21 @@ local_costmap:
           raytrace_min_range: 0.15
           obstacle_max_range: 2.8
           obstacle_min_range: 0.15
+        box_cloud:
+          topic: /box_arm_picker/obstacle_boxes
+          min_obstacle_height: 0.01
+          max_obstacle_height: 0.50
+          observation_persistence: 0.30
+          expected_update_rate: 0.0
+          clearing: False
+          marking: True
+          data_type: "PointCloud2"
+          obstacle_max_range: 2.6
+          obstacle_min_range: 0.38
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 2.5
-        inflation_radius: 0.55
+        cost_scaling_factor: 5.5
+        inflation_radius: 0.42
       always_send_full_costmap: True
 
 global_costmap:
@@ -225,13 +246,14 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      footprint: "[[0.27, 0.18], [0.27, -0.18], [-0.18, -0.18], [-0.18, 0.18]]"
+      footprint: "[[0.32, 0.17], [0.32, -0.23], [0.16, -0.23], [-0.21, -0.21], [-0.21, 0.21], [0.16, 0.21]]"
       resolution: 0.03
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
+        footprint_clearing_enabled: True
         combination_method: 1
         observation_sources: scan
         scan:
@@ -250,8 +272,8 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 2.5
-        inflation_radius: 0.55
+        cost_scaling_factor: 5.5
+        inflation_radius: 0.42
       always_send_full_costmap: True
 
 map_saver:
@@ -263,12 +285,12 @@ map_saver:
 
 planner_server:
   ros__parameters:
-    expected_planner_frequency: 20.0
+    expected_planner_frequency: 5.0
     planner_plugins: ["GridBased"]
     costmap_update_timeout: 1.0
     GridBased:
       plugin: "nav2_navfn_planner::NavfnPlanner"
-      tolerance: 0.5
+      tolerance: 0.50
       use_astar: true
       allow_unknown: true
 
@@ -302,11 +324,11 @@ behavior_server:
     local_frame: odom
     global_frame: map
     robot_base_frame: base_link
-    transform_tolerance: 0.1
-    simulate_ahead_time: 2.0
-    max_rotational_vel: 1.0
-    min_rotational_vel: 0.3
-    rotational_acc_lim: 1.0
+    transform_tolerance: 0.50
+    simulate_ahead_time: 1.0
+    max_rotational_vel: 0.16
+    min_rotational_vel: 0.06
+    rotational_acc_lim: 0.20
 
 waypoint_follower:
   ros__parameters:
@@ -344,11 +366,11 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    # Mở đầy đủ 3 bậc tự do [vx, vy, wz] khớp với controllers.yaml
-    max_velocity: [0.5, 0.5, 1.0]
-    min_velocity: [-0.5, -0.5, -1.0]
-    max_accel: [0.6, 0.6, 1.0]
-    max_decel: [-0.8, -0.8, -1.2]
+    # Mở đầy đủ 3 bậc tự do [vx, vy, wz] với trần xoay êm <= 0.16 rad/s chống trượt & giữ ổn định camera
+    max_velocity: [0.20, 0.14, 0.16]
+    min_velocity: [-0.11, -0.14, -0.16]
+    max_accel: [0.30, 0.24, 0.22]
+    max_decel: [-0.45, -0.40, -0.35]
     odom_topic: "/odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
@@ -366,22 +388,23 @@ collision_monitor:
     base_shift_correction: True
     stop_pub_timeout: 2.0
     polygons: ["PolygonStop", "FootprintApproach"]
-    # Vòng 1: Đai dừng khẩn cấp sát thân xe (chỉ cần 1 chấm đỏ chân bàn lọt vào là phanh cứng!)
+    # Vòng 1: Đai dừng khẩn cấp bao trọn mũi tay gắp (+30cm), góc phải HOME 2 (-22cm) & đuôi xe (-20cm);
+    # min_points: 3 chống phanh chết do 1 tia nhiễu đơn lẻ của LD14
     PolygonStop:
       type: "polygon"
-      points: "[[0.24, 0.22], [0.24, -0.22], [-0.24, -0.22], [-0.24, 0.22]]"
+      points: "[[0.30, 0.16], [0.30, -0.22], [0.15, -0.22], [-0.20, -0.20], [-0.20, 0.20], [0.15, 0.20]]"
       action_type: "stop"
-      min_points: 1
+      min_points: 3
       visualize: True
       polygon_pub_topic: "polygon_stop"
       enabled: True
-    # Vòng 2: Giảm tốc mượt từ xa 1.3s theo hướng di chuyển (nhạy với cụm >= 2 chấm chân bàn)
+    # Vòng 2: Dự báo quét đa giác bất đối xứng 1.1s cho cả tiến, lùi & xoay (chặn quẹt tay gắp/đuôi xe!)
     FootprintApproach:
       type: "polygon"
       action_type: "approach"
       footprint_topic: "/local_costmap/published_footprint"
-      time_before_collision: 1.3
-      simulation_time_step: 0.08
+      time_before_collision: 1.1
+      simulation_time_step: 0.06
       min_points: 2
       visualize: True
       enabled: True

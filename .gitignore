@@ -12,3 +12,6 @@ esp32_arm_standalone_firmware/idedata.json
 !src/mecanum_description/models/custom_objects.onnx
 *.pt
 custom_yolo_dataset/
+.local_deps/
+do_an_tot_nghiep/
+HUONG_DAN_QUY_TRINH_CHAY_2_DE_TAI.md

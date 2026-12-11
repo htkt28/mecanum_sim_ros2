@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""4-Color Dataset Collector + Auto-Prelabeler for Astra Pro (hop_do, hop_vang, xanh_la, bien)."""
+"""4-Color Dataset Collector + Auto-Prelabeler (180-Flip, UVC Gamma=155, & Pi 5 Wi-Fi Stream)."""
 
+import fcntl
+import glob
 import os
+import struct
 import time
 
 import cv2
@@ -15,56 +18,146 @@ from sensor_msgs.msg import CompressedImage, Image
 
 CLASSES = ['hop_do', 'hop_vang', 'hop_xanh_la', 'hop_xanh_bien']
 
-CLASS_SPECS = [
-    {
-        'id': 0,
-        'name': 'hop_do',
-        'bgr': (40, 40, 245),
-        'hsv': [((0, 95, 60), (10, 255, 255)), ((166, 95, 60), (179, 255, 255))],
-    },
-    {
-        'id': 1,
-        'name': 'hop_vang',
-        'bgr': (0, 215, 255),
-        'hsv': [((16, 90, 75), (36, 255, 255))],
-    },
-    {
-        'id': 2,
-        'name': 'hop_xanh_la',
-        'bgr': (40, 215, 40),
-        'hsv': [((37, 70, 50), (86, 255, 255))],
-    },
-    {
-        'id': 3,
-        'name': 'hop_xanh_bien',
-        'bgr': (255, 135, 25),
-        'hsv': [((92, 85, 50), (136, 255, 255))],
-    },
+CLASS_COLORS = [
+    (40, 40, 245),    # 0: hop_do
+    (0, 215, 255),    # 1: hop_vang
+    (40, 215, 40),    # 2: hop_xanh_la
+    (255, 135, 25),   # 3: hop_xanh_bien
 ]
 
 
+def _find_uvc_video_index(preferred: int = 0) -> int | None:
+    """Locate real USB UVC /dev/videoN index, skipping Pi 5 ISP/codec video19..37 nodes."""
+    ignore_prefixes = ('rpivid', 'pispbe', 'bcm2835', 'rpi-hevc')
+    found: list[int] = []
+    for sys_dev in sorted(glob.glob('/sys/class/video4linux/video*')):
+        base = os.path.basename(sys_dev)
+        if not base.startswith('video') or not base[5:].isdigit():
+            continue
+        idx = int(base[5:])
+        if not os.path.exists(f'/dev/video{idx}'):
+            continue
+        try:
+            with open(os.path.join(sys_dev, 'name'), encoding='utf-8') as f:
+                vname = f.read().strip().lower()
+            if vname and not vname.startswith(ignore_prefixes):
+                found.append(idx)
+        except OSError:
+            continue
+    if preferred in found:
+        return preferred
+    return found[0] if found else None
+
+
+def apply_v4l2_shadow_lift(dev_idx: int = 0) -> None:
+    """Boost Orbbec Astra Pro UVC Gamma/Backlight/Brightness to match live robot inference."""
+    vid_s_ctrl = 0xc008561c
+    ctrls = (
+        (0x00980910, 155),  # Gamma: 155
+        (0x0098091c, 2),    # Backlight Compensation: 2
+        (0x00980900, 10),   # Brightness: +10
+        (0x00980902, 118),  # Saturation: 118
+    )
+    fd = None
+    try:
+        fd = os.open(f'/dev/video{int(dev_idx)}', os.O_RDWR | os.O_NONBLOCK)
+        for cid, val in ctrls:
+            try:
+                buf = bytearray(struct.pack('Ii', cid, int(val)))
+                fcntl.ioctl(fd, vid_s_ctrl, buf)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def detect_workspace_root(script_path: str = __file__) -> str:
+    """Resolve enclosing ROS 2 workspace root from either src/ or install/ layout."""
+    cur = os.path.dirname(os.path.abspath(script_path))
+    for _ in range(6):
+        if os.path.isdir(os.path.join(cur, 'src', 'mecanum_description')):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return os.path.expanduser('~/mecanum_sim_ws')
+
+
 class AstraDatasetCollector(Node):
-    """Collect 640x480 images per color up to target_per_class with optional auto-box draft."""
+    """Collect 640x480 images per color (or stream from headless Pi 5) with top-down AutoBox."""
 
     def __init__(self) -> None:
-        """Initialize camera streams, dataset folders, and per-class counters."""
+        """Initialize camera streams, UVC registers, 180-flip, and dataset folders."""
         super().__init__('astra_dataset_collector')
 
-        default_root = os.path.expanduser('~/mecanum_sim_ws/custom_yolo_dataset/raw')
+        ws_root = detect_workspace_root(__file__)
+        default_root = os.path.join(ws_root, 'custom_yolo_dataset', 'raw')
         self.declare_parameter('camera_mode', 'astra')
         self.declare_parameter('use_compressed', False)
         self.declare_parameter('webcam_index', 0)
+        self.declare_parameter('flip_camera_180', True)
+        self.declare_parameter('mask_robot_arm', True)
         self.declare_parameter('dataset_dir', default_root)
-        self.declare_parameter('target_per_class', 500)
+        self.declare_parameter('target_per_class', 460)
         self.declare_parameter('auto_interval_sec', 0.45)
         self.declare_parameter('auto_prelabel', True)
 
-        self.camera_mode = self.get_parameter('camera_mode').value
-        self.use_compressed = self.get_parameter('use_compressed').value
-        self.dataset_dir = self.get_parameter('dataset_dir').value
+        self.camera_mode = str(self.get_parameter('camera_mode').value).strip().lower()
+        self.use_compressed = bool(self.get_parameter('use_compressed').value)
+        self.flip_camera_180 = bool(self.get_parameter('flip_camera_180').value)
+        self.mask_robot_arm = bool(self.get_parameter('mask_robot_arm').value)
+        self.dataset_dir = os.path.expanduser(str(self.get_parameter('dataset_dir').value))
         self.target_per_class = int(self.get_parameter('target_per_class').value)
         self.auto_interval = float(self.get_parameter('auto_interval_sec').value)
         self.auto_prelabel = bool(self.get_parameter('auto_prelabel').value)
+
+        self.bridge = CvBridge()
+        self.cap = None
+        self.gui_ready = False
+
+        # Chế độ 1: Chạy không màn hình trên Raspberry Pi 5 -> Phát JPEG Q=92 từ V4L2 hoặc libuvc
+        if self.camera_mode == 'pi_stream':
+            req_idx = int(self.get_parameter('webcam_index').value)
+            uvc_idx = _find_uvc_video_index(req_idx)
+            self.last_pi_pub_t = 0.0
+            self.v4l2_streaming = False
+            self.stream_pub = self.create_publisher(
+                CompressedImage, '/camera/color/image_raw/compressed', 5
+            )
+            if uvc_idx is not None:
+                self.cap = cv2.VideoCapture(uvc_idx, cv2.CAP_V4L2)
+                if not self.cap.isOpened():
+                    self.cap = cv2.VideoCapture(uvc_idx)
+                if self.cap.isOpened():
+                    self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+                    self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                    self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                    self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    apply_v4l2_shadow_lift(uvc_idx)
+                    self.v4l2_streaming = True
+                    self.timer = self.create_timer(1.0 / 15.0, self._pi_stream_loop)
+            # Dự phòng song song: nếu libuvc (astra_camera_node) đang giữ 2bc5:0501 thì nén
+            # trực tiếp /camera/color/image_raw sang JPEG Q=92 truyền về Laptop qua Wi-Fi!
+            self.raw_relay_sub = self.create_subscription(
+                Image, '/camera/color/image_raw', self._pi_raw_color_cb, qos_profile_sensor_data
+            )
+            src_desc = (
+                f'V4L2 /dev/video{uvc_idx} (Gamma=155)'
+                if self.v4l2_streaming
+                else 'astra_camera libuvc (/camera/color/image_raw)'
+            )
+            self.get_logger().info(
+                f'[Pi5-Dataset-Stream] Streaming {src_desc} (Q=92, 15 FPS) '
+                '-> /camera/color/image_raw/compressed for Laptop Dataset Collector!'
+            )
+            return
 
         self.img_dir = os.path.join(self.dataset_dir, 'images')
         self.lbl_dir = os.path.join(self.dataset_dir, 'labels')
@@ -76,7 +169,6 @@ class AstraDatasetCollector(Node):
             for cname in CLASSES:
                 f.write(f'{cname}\n')
 
-        # Chế độ đang chụp: 0..3 = 4 màu hộp, 4 = hon_hop / background (nhiều hộp hoặc nền trống)
         self.active_mode = 0
         self.counts = self._scan_existing_counts()
         self.auto_capture = False
@@ -85,25 +177,27 @@ class AstraDatasetCollector(Node):
         self.last_saved_gray: np.ndarray | None = None
         self.flash_until = 0.0
         self.depth_img: np.ndarray | None = None
-
-        self.bridge = CvBridge()
         self.window_name = (
-            'Dataset Collector [1:Do 2:Vang 3:XanhLa 4:XanhBien 5:HonHop | A:Auto Space:Snap]'
+            'Dataset Collector [1:Do 2:Vang 3:XLa 4:XBien 5:HonHop | '
+            'Space:Snap A:Auto P:Box V:Flip180]'
         )
-        self.gui_ready = False
 
-        self.cap = None
         if self.camera_mode == 'webcam':
             cam_idx = int(self.get_parameter('webcam_index').value)
-            self.cap = cv2.VideoCapture(cam_idx)
+            self.cap = cv2.VideoCapture(cam_idx, cv2.CAP_V4L2)
+            if not self.cap.isOpened():
+                self.cap = cv2.VideoCapture(cam_idx)
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            apply_v4l2_shadow_lift(cam_idx)
             self.timer = self.create_timer(1.0 / 20.0, self.webcam_loop)
         else:
             self.depth_sub = self.create_subscription(
                 Image, '/camera/depth/image_raw', self.depth_cb, qos_profile_sensor_data
             )
-            if self.use_compressed:
+            if self.use_compressed or self.camera_mode == 'remote':
                 self.sub = self.create_subscription(
                     CompressedImage,
                     '/camera/color/image_raw/compressed',
@@ -115,9 +209,76 @@ class AstraDatasetCollector(Node):
                     Image, '/camera/color/image_raw', self.color_cb, qos_profile_sensor_data
                 )
 
+        self.last_frame_rx_t = 0.0
+        self.gui_pump_timer = self.create_timer(1.0 / 15.0, self._gui_waiting_pump)
+
         self.get_logger().info(
-            f'Dataset Collector ready -> {self.dataset_dir} (Target={self.target_per_class}/color)'
+            f'Dataset Collector ready -> {self.dataset_dir} '
+            f'(mode={self.camera_mode}, flip180={self.flip_camera_180}, '
+            f'Target={self.target_per_class}/color)'
         )
+
+    def _publish_pi_jpeg(self, bgr: np.ndarray, stamp=None) -> None:
+        """Resize to 640x480, encode Q=92 JPEG, and publish compressed color frame."""
+        if bgr.shape[1] != 640 or bgr.shape[0] != 480:
+            bgr = cv2.resize(bgr, (640, 480))
+        ok_j, enc = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        if ok_j:
+            msg = CompressedImage()
+            msg.header.stamp = stamp if stamp is not None else self.get_clock().now().to_msg()
+            msg.header.frame_id = 'camera_color_optical_frame'
+            msg.format = 'jpeg'
+            msg.data = enc.tobytes()
+            self.stream_pub.publish(msg)
+            self.last_pi_pub_t = time.monotonic()
+
+    def _pi_stream_loop(self) -> None:
+        """Capture V4L2 frame on headless Pi 5 and publish high-quality JPEG over Wi-Fi."""
+        if self.cap is None or not self.cap.isOpened():
+            return
+        ok, bgr = self.cap.read()
+        if not ok or bgr is None:
+            return
+        self._publish_pi_jpeg(bgr)
+
+    def _pi_raw_color_cb(self, msg: Image) -> None:
+        """Relay libuvc /camera/color/image_raw as 15 FPS JPEG Q=92 when V4L2 is unbound."""
+        if self.v4l2_streaming and (time.monotonic() - self.last_pi_pub_t) < 0.5:
+            return
+        now = time.monotonic()
+        if (now - self.last_pi_pub_t) < (1.0 / 16.0):
+            return
+        try:
+            bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+        except Exception:
+            return
+        self._publish_pi_jpeg(bgr, stamp=msg.header.stamp)
+
+    def _gui_waiting_pump(self) -> None:
+        """Show immediate OpenCV status window while waiting for remote Wi-Fi camera frames."""
+        now = time.monotonic()
+        if self.last_frame_rx_t > 0.0 and (now - self.last_frame_rx_t) < 1.5:
+            return
+        if not self.gui_ready:
+            cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(self.window_name, 860, 645)
+            cv2.setMouseCallback(self.window_name, self._on_mouse)
+            self.gui_ready = True
+        canvas = np.zeros((480, 640, 3), dtype=np.uint8)
+        canvas[:] = (28, 28, 32)
+        msg1 = 'Dang ket noi luong Camera tu Raspberry Pi 5...'
+        msg2 = 'Topic: /camera/color/image_raw/compressed (ROS_DOMAIN_ID=10)'
+        msg3 = (
+            'Hay dam bao tren Pi 5 dang chay: '
+            'ros2 launch mecanum_description collect_dataset.launch.py'
+        )
+        cv2.putText(canvas, msg1, (48, 210), cv2.FONT_HERSHEY_SIMPLEX, 0.68, (50, 215, 255), 2)
+        cv2.putText(canvas, msg2, (48, 250), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (210, 210, 210), 1)
+        cv2.putText(canvas, msg3, (22, 286), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (150, 230, 150), 1)
+        cv2.imshow(self.window_name, canvas)
+        key = cv2.waitKey(1) & 0xFF
+        if key in (ord('q'), ord('Q'), 27):
+            raise SystemExit(0)
 
     def _scan_existing_counts(self) -> dict[str, int]:
         """Count already collected images per prefix."""
@@ -144,9 +305,12 @@ class AstraDatasetCollector(Node):
             self.auto_capture = not self.auto_capture
 
     def depth_cb(self, msg: Image) -> None:
-        """Cache latest Astra depth frame to filter foreground object during pre-labeling."""
+        """Cache latest Astra depth frame (rotating 180 deg if inverted)."""
         try:
-            self.depth_img = self.bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+            d_img = self.bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+            if self.flip_camera_180:
+                d_img = cv2.rotate(d_img, cv2.ROTATE_180)
+            self.depth_img = d_img
         except Exception:
             pass
 
@@ -166,24 +330,54 @@ class AstraDatasetCollector(Node):
             self.get_logger().warn(f'Decode error: {exc}', throttle_duration_sec=5.0)
 
     def webcam_loop(self) -> None:
-        """Read webcam frame."""
+        """Read local V4L2 webcam frame."""
         if self.cap is not None and self.cap.isOpened():
             ok, bgr = self.cap.read()
             if ok and bgr is not None:
                 self.handle_frame(bgr)
 
     def _detect_draft_box(self, bgr: np.ndarray) -> tuple[int, int, int, int] | None:
-        """Auto-detect dominant box of the active color for instant draft YOLO annotation."""
+        """Auto-detect dominant 3D cube (uniting top glare + dark sides, masking HOME 2 arm)."""
         if not self.auto_prelabel or self.active_mode >= 4:
             return None
 
-        spec = CLASS_SPECS[self.active_mode]
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        mask = np.zeros((480, 640), dtype=np.uint8)
-        for lo, hi in spec['hsv']:
-            mask |= cv2.inRange(hsv, np.array(lo, dtype=np.uint8), np.array(hi, dtype=np.uint8))
+        hc, sc, vc = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+        b_c = bgr[:, :, 0].astype(np.int16)
+        g_c = bgr[:, :, 1].astype(np.int16)
+        r_c = bgr[:, :, 2].astype(np.int16)
 
-        # Lọc bỏ nền tường ở xa (> 2.8m) nếu có kênh Depth từ Astra Pro
+        if self.active_mode == 0:  # hop_do
+            mask_b = (
+                (((hc <= 13) | (hc >= 165)) & (sc >= 95) & (vc >= 26)
+                 & ((r_c - np.maximum(g_c, b_c)) >= 20))
+                | (((hc <= 15) | (hc >= 164)) & (sc >= 42) & (vc >= 120)
+                   & ((r_c - np.maximum(g_c, b_c)) >= 26))
+            )
+        elif self.active_mode == 1:  # hop_vang
+            mask_b = (
+                (hc >= 17) & (hc <= 35) & (sc >= 90) & (vc >= 48)
+                & ((np.minimum(r_c, g_c) - b_c) >= 26)
+            )
+        elif self.active_mode == 2:  # hop_xanh_la
+            mask_b = (
+                (sc >= 80) & (vc >= 20) & (hc >= 38) & (hc <= 86)
+                & ((g_c - np.maximum(r_c, b_c)) >= 10)
+            )
+        else:  # hop_xanh_bien
+            mask_b = (
+                (sc >= 78) & (vc >= 15) & (hc >= 88) & (hc <= 136)
+                & ((b_c - r_c) >= 8)
+            )
+
+        mask = (mask_b.astype(np.uint8)) * 255
+        mask[:60, :] = 0
+
+        # Loại trừ vùng bệ vai tay máy phía dưới & cánh tay gập HOME 2 + bó dây servo cam bên phải
+        if self.mask_robot_arm:
+            mask[348:480, 130:640] = 0
+            mask[225:480, 415:640] = 0
+
         if self.depth_img is not None:
             dh, dw = self.depth_img.shape[:2]
             d_640 = (
@@ -197,18 +391,20 @@ class AstraDatasetCollector(Node):
                 fg = (~np.isfinite(d_640)) | ((d_640 >= 0.38) & (d_640 <= 2.80))
             mask &= (fg.astype(np.uint8) * 255)
 
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
 
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         best_box = None
-        best_area = 900.0
+        best_area = 160.0
         for c in cnts:
-            area = cv2.contourArea(c)
+            area = float(cv2.contourArea(c))
             if area > best_area:
                 x, y, w, h = cv2.boundingRect(c)
-                if w >= 24 and h >= 24 and (w * h) < (640 * 480 * 0.75):
+                asp = float(w) / max(1.0, float(h))
+                if 14 <= w <= 220 and 14 <= h <= 220 and 0.40 <= asp <= 2.40:
                     best_area = area
                     best_box = (x, y, x + w, y + h)
         return best_box
@@ -220,7 +416,7 @@ class AstraDatasetCollector(Node):
         draft_box: tuple[int, int, int, int] | None,
         now: float,
     ) -> None:
-        """Write clean JPEG + optional draft YOLO .txt label file."""
+        """Write clean 180-corrected JPEG + optional draft YOLO .txt label file."""
         prefix = self._mode_prefix()
         self.counts[prefix] += 1
         idx = self.counts[prefix]
@@ -251,13 +447,17 @@ class AstraDatasetCollector(Node):
             )
 
     def handle_frame(self, raw_bgr: np.ndarray) -> None:
-        """Process incoming frame, auto-capture if active, and render progress HUD."""
+        """Rotate 180 if configured, auto-prelabel, save snapshots, and render HUD."""
         now = time.monotonic()
+        self.last_frame_rx_t = now
         clean = (
             cv2.resize(raw_bgr, (640, 480))
             if (raw_bgr.shape[1] != 640 or raw_bgr.shape[0] != 480)
-            else raw_bgr
+            else raw_bgr.copy()
         )
+        if self.flip_camera_180:
+            clean = cv2.rotate(clean, cv2.ROTATE_180)
+
         gray_small = cv2.resize(cv2.cvtColor(clean, cv2.COLOR_BGR2GRAY), (80, 60))
         draft_box = self._detect_draft_box(clean)
 
@@ -282,7 +482,7 @@ class AstraDatasetCollector(Node):
         vis = clean.copy()
         if draft_box is not None:
             x1, y1, x2, y2 = draft_box
-            b_col = CLASS_SPECS[self.active_mode]['bgr']
+            b_col = CLASS_COLORS[self.active_mode]
             cv2.rectangle(vis, (x1, y1), (x2, y2), b_col, 2)
             cv2.putText(
                 vis, f'AutoBox: {prefix}', (x1, max(58, y1 - 6)),
@@ -292,27 +492,27 @@ class AstraDatasetCollector(Node):
         if now < self.flash_until:
             cv2.rectangle(vis, (0, 0), (639, 479), (255, 255, 255), 8)
 
-        # Thanh HUD 2 dòng hiển thị tiến độ cả 4 màu + hỗn hợp
         cv2.rectangle(vis, (0, 0), (640, 54), (20, 20, 20), -1)
         cap_str = 'AUTO ON' if self.auto_capture else 'PAUSED'
         pre_str = 'ON' if self.auto_prelabel else 'OFF'
+        flp_str = '180' if self.flip_camera_180 else '0'
         goal_str = f'/{self.target_per_class}' if self.active_mode < 4 else ''
         line1 = (
-            f'Mode [{self.active_mode + 1}]: {prefix} ({self.counts[prefix]}{goal_str}) | '
-            f'{cap_str} [A] | AutoLabel [P]:{pre_str}'
+            f'Mode[{self.active_mode + 1}]:{prefix} ({self.counts[prefix]}{goal_str}) | '
+            f'{cap_str}[A] | Box[P]:{pre_str} | Flip[V]:{flp_str}'
         )
         line2 = (
             f'1:Do({self.counts["hop_do"]})  2:Vang({self.counts["hop_vang"]})  '
             f'3:XLa({self.counts["hop_xanh_la"]})  4:XBien({self.counts["hop_xanh_bien"]})  '
-            f'5:Mix({self.counts["hon_hop"]})'
+            f'5:Mix/Bg({self.counts["hon_hop"]})'
         )
         top_col = (50, 210, 255) if self.auto_capture else (120, 245, 120)
-        cv2.putText(vis, line1, (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.48, top_col, 2)
-        cv2.putText(vis, line2, (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (215, 215, 215), 1)
+        cv2.putText(vis, line1, (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.46, top_col, 2)
+        cv2.putText(vis, line2, (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (215, 215, 215), 1)
 
         if not self.gui_ready:
             cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
-            cv2.resizeWindow(self.window_name, 840, 630)
+            cv2.resizeWindow(self.window_name, 860, 645)
             cv2.setMouseCallback(self.window_name, self._on_mouse)
             self.gui_ready = True
 
@@ -324,6 +524,12 @@ class AstraDatasetCollector(Node):
             self.auto_capture = not self.auto_capture
         elif key in (ord('p'), ord('P')):
             self.auto_prelabel = not self.auto_prelabel
+        elif key in (ord('v'), ord('V')):
+            self.flip_camera_180 = not self.flip_camera_180
+            if self.depth_img is not None:
+                self.depth_img = cv2.rotate(self.depth_img, cv2.ROTATE_180)
+        elif key in (ord('m'), ord('M')):
+            self.mask_robot_arm = not self.mask_robot_arm
         elif ord('1') <= key <= ord('5'):
             self.active_mode = key - ord('1')
             self.auto_capture = False

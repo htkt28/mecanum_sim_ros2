@@ -7,15 +7,15 @@
 
 ## 1. Tổng Quan Kiến Trúc Thị Giác AI Trên Hệ Thống Robot
 
-Trong không gian làm việc `mecanum_sim_ws`, hệ thống thị giác máy tính kết hợp Camera chiều sâu **Orbbec Astra Pro RGB-D** (`640×480`) và điều khiển đa hướng 3 bậc tự do Mecanum được thiết kế thành **2 phương án độc lập**:
+Trong không gian làm việc `mecanum_sim_ws`, hệ thống thị giác máy tính kết hợp Camera chiều sâu **Orbbec Astra Pro RGB-D** (`640×480`, chế độ **Hybrid OpenNI2 16-bit Depth + V4L2 RGB `Gamma=155`**) và điều khiển đa hướng Mecanum được thiết kế thành **3 phương án vận hành**:
 
-| Tiêu chí | Phương án 1: Nhận diện & Bám Người (`Pretrained`) | Phương án 2: Nhận diện & Bám Vật Thể (`Custom-Trained`) |
-| :--- | :--- | :--- |
-| **Bài toán mục tiêu** | Phát hiện nhiều người, Click khóa 1 chủ nhân, chống nhầm khi 2 người mặc quần áo giống nhau | Nhận diện các khối vật thể 4 màu (`hop_do`, `hop_vang`, `hop_xanh_la`, `hop_xanh_bien`), khóa vật di chuyển hoặc Click chọn |
-| **Mô hình AI sử dụng** | `YOLO11n-pose` (17 khớp xương) + `OSNet` (512-D Body Re-ID) + `SFace` (128-D Face Veto) | **`YOLO11n` tự huấn luyện (`custom_objects.onnx`)** trên bộ dữ liệu ảnh tự chụp từ Astra Pro |
-| **Chế độ vận hành** | Suy luận **Local 100% (Offline)** qua `ONNX Runtime` | Huấn luyện **Local 100%** + Suy luận **Local 100% (Offline)** qua `ONNX Runtime` |
-| **Node xử lý chính** | [astra_person_tracker.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/scripts/astra_person_tracker.py) | [astra_yolo_object_tracker.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/scripts/astra_yolo_object_tracker.py) |
-| **File khởi chạy** | [person_follower.launch.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/launch/person_follower.launch.py) | [custom_object_follower.launch.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/launch/custom_object_follower.launch.py) |
+| Tiêu chí | Phương án 1: Nhận diện & Bám Người (`Pretrained`) | Phương án 2: Nhận diện & Bám Vật Thể (`Custom-Trained`) | Phương án 3: Tay Máy 4-DOF Tự Tiếp Cận & Gắp Hộp (`Custom-Trained`) |
+| :--- | :--- | :--- | :--- |
+| **Bài toán mục tiêu** | Phát hiện nhiều người, Click khóa 1 chủ nhân, chống nhầm khi 2 người mặc đồ giống nhau | Nhận diện 4 lớp hộp màu (`hop_do`, `hop_vang`, `hop_xanh_la`, `hop_xanh_bien`), bám 3-DOF DWB/A* | Định vị 3D hộp `4×4 cm` dưới góc cam `45°` (thanh ngang `23.5 cm`, lật `180°`), tiếp cận Odom `20 Hz` & gắp về `HOME 2` |
+| **Mô hình AI sử dụng** | `YOLO11n-pose` (17 khớp) + `OSNet` (512-D) + `SFace` (128-D) | **`YOLO11n` tự huấn luyện (`custom_objects.onnx`)** | **`YOLO11n` tự huấn luyện (`custom_objects.onnx`, `mAP@0.5 = 96.73%`)** + cứu hộ ngược sáng `RGB/HSV` |
+| **Chế độ vận hành** | Suy luận **Local 100%** qua `ONNX Runtime` | Huấn luyện & Suy luận **Local 100%** qua `ONNX Runtime` | Luồng suy luận nền `yolo_bg_worker` (`onnx_threads=2`) tách khỏi vòng điều khiển bánh xe `20 Hz` |
+| **Node xử lý chính** | [astra_person_tracker.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/scripts/astra_person_tracker.py) | [astra_yolo_object_tracker.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/scripts/astra_yolo_object_tracker.py) | [astra_box_arm_picker.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/scripts/astra_box_arm_picker.py) |
+| **File khởi chạy** | [person_follower.launch.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/launch/person_follower.launch.py) | [custom_object_follower.launch.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/launch/custom_object_follower.launch.py) | [box_arm_picker.launch.py](file:///home/huyqn/mecanum_sim_ws/src/mecanum_description/launch/box_arm_picker.launch.py) |
 
 ```mermaid
 flowchart LR
@@ -96,8 +96,12 @@ Ghép lại tạo thành đúng tensor đầu ra **`[1, 8, 6300]`** của file `
 
 ## 3. Lý Thuyết Tối Ưu Hóa & Lựa Chọn Siêu Tham Số (`Batch Size`, `Epochs`, `Loss`)
 
-### 3.1. Giải thích bản chất & Cách chọn `Batch Size` và `Epochs`
-Giả sử tổng số ảnh đưa vào tập huấn luyện là $N_{\text{train}}$ (ví dụ với `1.000` ảnh tổng chia `85%` Train ta có $N_{\text{train}} = 850$ ảnh):
+### 3.1. Giải thích bản chất Phân chia 3 Tập (`70% Train / 15% Val / 15% Test`) & Chọn `Batch Size`, `Epochs`
+Giả sử tổng số ảnh đưa vào kho dữ liệu là $N_{\text{total}}$ (ví dụ với `2.007` ảnh đợt 1 chia chuẩn **`70% Train / 15% Val / 15% Test`** theo phân tầng từng màu, ta có $N_{\text{train}} = 1.407$, $N_{\text{val}} = 300$, $N_{\text{test}} = 300$ ảnh):
+
+- **Tập `Train` (`70%`):** Dùng để tính đạo hàm lan truyền ngược cập nhật trọng số mạng.
+- **Tập `Val` (`15%`):** Dùng sau mỗi Epoch để chọn checkpoint `weights/best.pt` có `mAP` cao nhất.
+- **Tập `Test` độc lập (`15%` — Hold-out Test Set):** Hoàn toàn không tham gia vào cả quá trình học trọng số lẫn chọn `best.pt`. Đặc biệt, hệ thống lưu bảng khóa cố định `raw/.locked_split_70_15_15.json` để khi chụp bồi đắp thêm các đợt ảnh mới, không bao giờ có ảnh `Train` cũ bị xáo sang `Test` mới (**chống rò rỉ dữ liệu `0% Data Leakage`**). Ngay sau khi chốt `best.pt`, script tự động chạy kiểm định độc lập `split='test'` xuất ra `runs/mecanum_4colors_test/`.
 
 1. **`Batch Size` ($B$ — Kích thước lô mẫu học trong 1 bước):**
    - Là số lượng bức ảnh được nạp đồng thời qua mạng trong **1 bước lan truyền tiến & ngược (`1 Iteration`)** để tính trung bình đạo hàm cập nhật trọng số.
@@ -137,12 +141,22 @@ $$\mathcal{L}_{\text{total}} = \lambda_{\text{box}} \mathcal{L}_{\text{CIoU}} + 
 - **20% Ảnh đa vật thể đứng chung (`hon_hop` có hộp):** Đặt 2–4 hộp khác màu hoặc cùng màu đứng sát/che khuất một phần nhau để dạy mạng tách khung riêng rẽ.
 - **10% Ảnh nền âm chống nhiễu (`Hard Negative / Background Samples`):** Chụp các đồ vật có màu gây nhiễu trong phòng (ổ cắm điện màu cam, chai lọ màu đỏ, pin, tấm lót cắt màu xanh lá, mặt bàn trống) mà **không có hộp mục tiêu**.
 
-#### Lệnh chạy thu thập ảnh
-```bash
-source ~/mecanum_sim_ws/install/setup.bash
-ros2 launch mecanum_description collect_dataset.launch.py target_per_class:=200
-```
-*(Đổi `target_per_class:=500` tùy số lượng mục tiêu mỗi đợt; dùng phím `1..4` cho 4 màu hộp, phím `5` cho ảnh `hon_hop`, phím `A` bật tự động chụp, phím `P` bật/tắt gợi ý khung nháp `AutoLabel`).*
+#### Lệnh chạy thu thập ảnh (hỗ trợ cả chụp không dây từ Pi 5 về Laptop với `Gamma=155` & lật `180°`)
+- **Cách A — Giữ nguyên Camera bắt cố định trên thanh ngang `23.5 cm` của Pi 5 (Khuyên dùng):**
+  1. Trên Raspberry Pi 5 (`sshpi`) — có thể tắt điện khóa an toàn 5 servo cánh tay trước khi chụp để mát servo:
+     ```bash
+     ~/mecanum_sim_ws/arm_ctl.sh off
+     source ~/mecanum_sim_ws/install/setup.bash
+     ros2 launch mecanum_description collect_dataset.launch.py
+     ```
+  2. Trên Laptop (mở cửa sổ GUI nhận ảnh `JPEG Q=92` qua Wi-Fi, tự lật `180°` và lưu thẳng vào ổ cứng Laptop):
+     ```bash
+     rospi
+     source ~/mecanum_sim_ws/install/setup.bash
+     ros2 launch mecanum_description collect_dataset.launch.py target_per_class:=460
+     ```
+- **Cách B — Cắm trực tiếp cáp USB Camera vào Laptop:** chỉ cần chạy lệnh số 2 ngay trên Laptop (script tự dò USB Orbbec `2bc5` và nạp `Gamma=155` cục bộ).
+*(Dùng phím `1..4` cho 4 màu hộp, phím `5` cho ảnh `hon_hop`/nền trống, phím `A` tự động chụp, phím `Space` chụp 1 tấm, phím `P` bật/tắt `AutoLabel`, phím `V` đảo `180°`).*
 
 ---
 
@@ -176,6 +190,7 @@ ros2 run mecanum_description local_yolo_labeler.py
   - **Kéo chuột trái:** Vẽ thêm khung mới | **Click chuột phải vào khung:** Xóa khung bị lệch/nhầm.
   - `X`: Xóa sạch khung và lưu file `.txt` rỗng `0 byte` (dùng cho ảnh nền trống chống nhiễu).
   - `D` hoặc `Space`: Lưu và sang ảnh kế tiếp | `A`: Lùi về ảnh trước.
+  - `N`: Nhảy thẳng tới loạt ảnh mới vừa chụp bổ sung (`> 0404`) để kiểm tra nhanh khung `AutoLabel` (hoặc thêm cờ `--new-only` khi mở).
   - `U`: Tua nhảy thẳng tới bức ảnh tiếp theo chưa có file `.txt`.
   - `Q` / `Esc`: Lưu và đóng cửa sổ.
 
@@ -183,24 +198,26 @@ ros2 run mecanum_description local_yolo_labeler.py
 
 ### Bước 3: Huấn luyện Local, Mở Rộng Đa Không Gian & Đánh Giá Mô Hình
 
-#### 3.1. Lệnh huấn luyện lần đầu tiên
+#### 3.1. Lệnh huấn luyện chuẩn `70 / 15 / 15` (chống rò rỉ dữ liệu từ tập cũ `85/15`)
+> [!WARNING]
+> Checkpoint `best.pt` cũ từ đợt chia `85/15` trước đây đã từng học qua một phần các ảnh nay thuộc tập `Test (15%)`. Vì vậy, ở lần đầu chuyển sang chuẩn **`70% Train / 15% Val / 15% Test`** (gộp cả `2.007` ảnh cũ + loạt ảnh góc cam `45°` mới), hãy khởi tạo từ `yolo11n.pt` (hoặc huấn luyện lại bản gốc `70/15/15` trước) để đảm bảo tập `Test (15%)` sạch tuyệt đối `100%`:
+
 ```bash
 python3 ~/mecanum_sim_ws/src/mecanum_description/scripts/train_custom_yolo.py --epochs 50 --batch 8
 ```
-Script tự động tạo thư mục chia tách `custom_yolo_dataset/yolo_split/` (`85% Train / 15% Val`), huấn luyện và xuất thẳng bộ đôi `custom_objects.onnx` + `custom_classes.txt` vào `src/mecanum_description/models/` (đồng thời đồng bộ sang `install/`).
+Script tự động tạo thư mục chia tách `custom_yolo_dataset/yolo_split/` (`70% Train / 15% Val / 15% Test` có khóa cố định `.locked_split_70_15_15.json`), huấn luyện, **chấm điểm độc lập trên tập `Test (15%)`** vào `runs/mecanum_4colors_test/`, và xuất thẳng bộ đôi `custom_objects.onnx` + `custom_classes.txt` vào `src/mecanum_description/models/` (đồng thời đồng bộ sang `install/`).
 
-#### 3.2. Quy trình Chụp bổ sung & Huấn luyện bồi đắp ở các không gian mới (`Incremental Training`)
-Khi mang robot sang phòng học, hành lang hoặc sân thi đấu mới có điều kiện ánh sáng/mặt sàn khác và muốn dạy bổ sung cho mô hình:
-1. **Chụp nối tiếp ảnh mới (Không mất ảnh cũ):** Chạy lại `collect_dataset.launch.py` với `target_per_class` cộng thêm (ví dụ từ `200` nâng lên `350`). Công cụ tự đếm file cũ trong `raw/images/` và đánh số nối tiếp (`hop_do_0202_...jpg`).
-2. **Gán nhãn chỉ riêng phần ảnh mới:** Mở `local_yolo_labeler.py` và bấm phím **`U`** để nhảy thẳng tới loạt ảnh mới vừa chụp mà không phải duyệt lại 1.000 ảnh cũ.
-3. **Huấn luyện nâng cấp chống "Quên thảm khốc" (`Anti-Catastrophic Forgetting`):**
-   - Trong học sâu, nếu xóa ảnh phòng cũ mà chỉ nạp ảnh phòng mới vào học tiếp, mạng sẽ quên đặc trưng phòng cũ. Nhờ kho `raw/` lưu **gộp chung cả ảnh phòng cũ lẫn phòng mới**, bạn chỉ cần truyền trọng số `best.pt` của lần trước vào cờ `--model` và chạy nhẹ **`25 – 30 epochs`**:
+#### 3.2. Quy trình Chụp bổ sung & Huấn luyện bồi đắp ở các đợt tiếp theo (`Incremental Training`)
+Từ các đợt mở rộng tiếp theo (sau khi đã có `best.pt` huấn luyện trên chuẩn khóa `70 / 15 / 15`):
+1. **Chụp nối tiếp ảnh mới (Không mất ảnh cũ):** Chạy lại `collect_dataset.launch.py` với `target_per_class` cộng thêm (ví dụ từ `460` nâng lên `520`). Các ảnh cũ vẫn giữ nguyên ngăn `train/val/test` đã khóa; chỉ riêng loạt ảnh mới được chia thêm `70 / 15 / 15`.
+2. **Duyệt nhãn riêng phần ảnh mới:** Mở `ros2 run mecanum_description local_yolo_labeler.py -- --new-only` (hoặc bấm phím **`N`** / **`U`**) để duyệt nhanh loạt ảnh mới.
+3. **Huấn luyện bồi đắp chống "Quên thảm khốc" (`Anti-Catastrophic Forgetting`):**
+   Truyền `best.pt` (đã theo chuẩn `70/15/15`) vào `--model` và chạy nhẹ **`25 – 30 epochs`**:
    ```bash
    python3 ~/mecanum_sim_ws/src/mecanum_description/scripts/train_custom_yolo.py \
      --model ~/mecanum_sim_ws/custom_yolo_dataset/runs/mecanum_4colors/weights/best.pt \
      --epochs 30 --batch 8
    ```
-   Cách này giúp mô hình học thêm không gian mới **nhanh gấp đôi** đồng thời giữ vững độ chính xác ở mọi không gian cũ!
 
 #### 3.3. Đọc hiểu các chỉ số kiểm định trong `custom_yolo_dataset/runs/mecanum_4colors/`
 - **Precision ($P = \frac{TP}{TP + FP}$):** Độ chuẩn xác khi báo phát hiện hộp (càng sát `1.0` càng ít nhận nhầm đồ vật nền).
@@ -228,25 +245,41 @@ Khi mang robot sang phòng học, hành lang hoặc sân thi đấu mới có đ
 ## 6. Sổ Tay Lệnh Chạy Nhanh (Command Cheat-Sheet)
 
 ```bash
-# 1. Thu thập ảnh huấn luyện từ Camera Orbbec Astra Pro
+# 1. Thu thập ảnh huấn luyện góc cam mới (giữ cam gắn cố định trên Pi 5, chụp qua Wi-Fi về Laptop)
+#   - Trên Pi 5 (sshpi):
 source ~/mecanum_sim_ws/install/setup.bash
-ros2 launch mecanum_description collect_dataset.launch.py target_per_class:=200
+ros2 launch mecanum_description collect_dataset.launch.py
+#   - Trên Laptop:
+rospi
+source ~/mecanum_sim_ws/install/setup.bash
+ros2 launch mecanum_description collect_dataset.launch.py target_per_class:=460
 
-# 2. Duyệt, chỉnh sửa khung & đánh dấu ảnh nền âm (phím X) trên máy Local
-ros2 run mecanum_description local_yolo_labeler.py
+# 2. Duyệt riêng loạt ảnh mới (>0404) & đánh dấu ảnh nền âm (phím X) trên máy Local
+ros2 run mecanum_description local_yolo_labeler.py -- --new-only
 
-# 3A. Huấn luyện Local lần đầu (tự chia 85% Train / 15% Val & xuất custom_objects.onnx)
+# 3A. Huấn luyện chuẩn 70% Train / 15% Val / 15% Test (0% rò rỉ dữ liệu Test + tự chấm điểm tập Test)
 python3 ~/mecanum_sim_ws/src/mecanum_description/scripts/train_custom_yolo.py --epochs 50 --batch 8
 
-# 3B. Huấn luyện bồi đắp nhanh khi chụp thêm ảnh ở không gian mới
+# 3B. Huấn luyện bồi đắp nhanh ở các đợt mở rộng tiếp theo (từ best.pt chuẩn 70/15/15)
 python3 ~/mecanum_sim_ws/src/mecanum_description/scripts/train_custom_yolo.py \
   --model ~/mecanum_sim_ws/custom_yolo_dataset/runs/mecanum_4colors/weights/best.pt \
   --epochs 30 --batch 8
 
-# 4A. Kiểm tra nhận diện & khóa vật 3D trên Laptop (chưa xuất lệnh chạy bánh xe)
+# 4. Đồng bộ custom_objects.onnx + firmware mới sang Raspberry Pi 5
+bash ~/mecanum_sim_ws/deploy_pi5_arm.sh --ros-only
+
+# 5. Lệnh Bật / Tắt / Ngắt khẩn cấp cánh tay robot 4-DOF (chạy trên Laptop hoặc Pi 5)
+~/mecanum_sim_ws/arm_ctl.sh off        # Gập êm về HOME 2 -> ngắt 16 kênh PWM & khóa OFF
+~/mecanum_sim_ws/arm_ctl.sh kill       # Ngắt điện khẩn cấp 0ms tại chỗ & khóa OFF (hoặc off --now)
+~/mecanum_sim_ws/arm_ctl.sh on         # Mở khóa & khởi động mượt HOME 1 -> HOME 2 sẵn sàng gắp
+~/mecanum_sim_ws/arm_ctl.sh toggle     # Đảo nhanh Bật <-> Tắt (trên cửa sổ HUD bấm nút TAY hoặc phím E, ngắt khẩn phím X)
+~/mecanum_sim_ws/arm_ctl.sh status     # Kiểm tra trạng thái tay máy hiện tại
+# (Hoặc tắt sẵn cánh tay ngay từ lúc launch: thêm tham số enable_arm:=false vào box_arm_picker.launch.py / real_robot.launch.py)
+
+# 6A. Kiểm tra nhận diện & khóa vật 3D trên Laptop (chưa xuất lệnh chạy bánh xe)
 ros2 launch mecanum_description custom_object_follower.launch.py camera_mode:=astra
 
-# 4B. Chạy bám vật thể 3D thực tế trên Xe Mecanum (kết nối tự động qua sshpi / rospi)
+# 6B. Chạy bám vật thể 3D thực tế trên Xe Mecanum (kết nối tự động qua sshpi / rospi)
 #   - Trên Pi 5 (từ Laptop gõ: sshpi):
 ros2 launch mecanum_description real_robot.launch.py
 #   - Trên Laptop:

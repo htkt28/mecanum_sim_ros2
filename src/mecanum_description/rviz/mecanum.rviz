@@ -124,6 +124,62 @@ Visualization Manager:
         Value: /plan
       Value: true
     - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 0; 220; 255
+      Enabled: true
+      Head Diameter: 0.20000000298023224
+      Head Length: 0.15000000596046448
+      Length: 0.25
+      Line Style: Lines
+      Line Width: 0.03500000014901161
+      Name: Box Picker A* Path
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.02
+      Pose Color: 0; 220; 255
+      Pose Style: None
+      Radius: 0.029999999329447746
+      Shaft Diameter: 0.08000000029802322
+      Shaft Length: 0.08000000029802322
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /box_arm_picker/planned_path
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 255; 175; 20
+      Enabled: true
+      Head Diameter: 0.20000000298023224
+      Head Length: 0.15000000596046448
+      Length: 0.25
+      Line Style: Lines
+      Line Width: 0.03500000014901161
+      Name: Object Follower A* Path
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.02
+      Pose Color: 255; 175; 20
+      Pose Style: None
+      Radius: 0.029999999329447746
+      Shaft Diameter: 0.08000000029802322
+      Shaft Length: 0.08000000029802322
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /box_follower/planned_path
+      Value: true
+    - Alpha: 1
       Class: rviz_default_plugins/RobotModel
       Collision Enabled: false
       Description File: ""
@@ -280,6 +336,18 @@ Visualization Manager:
         Value: /scan
       Use Fixed Frame: true
       Use rainbow: true
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Frontier Explorer Markers
+      Namespaces:
+        {}
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /frontier_markers
       Value: true
   Enabled: true
   Global Options:

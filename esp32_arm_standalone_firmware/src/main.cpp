@@ -48,8 +48,9 @@ const char* SERVO_NAME[NUM_SERVOS] = {
 };
 
 const int INIT_HOME1_ORDER[NUM_SERVOS] = {2, 3, 1, 0, 4}; // CH7 -> CH11 -> CH3 -> CH0 -> CH15
+const float HOME2_CH3_DEG              = 8.0f;
 const float HOME1_DEG[NUM_SERVOS]      = {90.0f, 90.0f, 90.0f, 90.0f, 90.0f};
-const float HOME2_DEG[NUM_SERVOS]      = {170.0f, 0.0f, 180.0f, 0.0f, 90.0f};
+const float HOME2_DEG[NUM_SERVOS]      = {30.0f, HOME2_CH3_DEG, 180.0f, 180.0f, 90.0f};
 
 const float ARM_L1 = 0.090f;
 const float ARM_A1 = 0.020f;
@@ -75,10 +76,13 @@ const float MAX_DECEL_DEG_S2 = 22.0f;
 
 float current_deg[NUM_SERVOS] = {90.0f, 90.0f, 90.0f, 90.0f, 90.0f};
 float current_vel[NUM_SERVOS] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-float target_deg[NUM_SERVOS]  = {170.0f, 0.0f, 180.0f, 0.0f, 90.0f};
+float target_deg[NUM_SERVOS]  = {30.0f, HOME2_CH3_DEG, 180.0f, 180.0f, 90.0f};
 
 bool servos_relaxed = false;
+bool arm_power_enabled = true;
 bool startup_to_home2_active = false;
+bool home2_open_on_done = false;
+bool home2_relax_on_done = false;
 uint8_t home2_seq_stage = 0;
 float home2_keep_ch15 = 90.0f;
 unsigned long last_update_ms = 0;
@@ -118,6 +122,8 @@ void relaxAllServos() {
   }
   servos_relaxed = true;
   startup_to_home2_active = false;
+  home2_open_on_done = false;
+  home2_relax_on_done = false;
   home2_seq_stage = 0;
 }
 
@@ -191,9 +197,9 @@ bool isArmPose3DSafe(float ch0, float ch3, float ch7, float ch11, const char** h
       if (hit_reason) *hit_reason = "Than xe Tang 1 (30x24cm)";
       return false;
     }
-    // 4. Khung Camera Astra Pro (ngang 17cm, cao 3cm, sâu 4cm) + bù bề rộng ngón kẹp
-    if (x >= 0.032f && x <= 0.112f && ay <= 0.115f && z >= -0.035f && z <= 0.052f) {
-      if (hit_reason) *hit_reason = "Khung Camera 17x3x4cm phia truoc";
+    // 4. Bảo vệ thân Camera Astra Pro treo ngược & thanh đỡ ngang 23.5cm phía trên-sau O_0
+    if (x <= -0.070f && ay <= 0.095f && z >= 0.275f) {
+      if (hit_reason) *hit_reason = "Khung Camera & thanh ngang 23.5cm phia tren";
       return false;
     }
     // 5. Hai bánh xe Mecanum phía trước hai bên hông
@@ -252,8 +258,8 @@ bool applyAntiCollisionEnvelope(float a[NUM_SERVOS], const char** reason_out = n
     if (reason_out && !*reason_out) *reason_out = "Lien dong Vai-Khuyu CH7 chong ngua sau";
   }
 
-  if (a[3] < 0.0f || a[3] > 175.0f) {
-    a[3] = constrain(a[3], 0.0f, 175.0f);
+  if (a[3] < 0.0f || a[3] > 180.0f) {
+    a[3] = constrain(a[3], 0.0f, 180.0f);
     clamped = true;
   }
   if (a[4] < GRIP_BOX_DEG || a[4] > GRIP_MAX_DEG) {
@@ -336,39 +342,47 @@ void advanceHome2StageTarget() {
     float t1[NUM_SERVOS] = {current_deg[0], 90.0f, 90.0f, 90.0f, home2_keep_ch15};
     setCoordinatedTargets(t1);
   } else if (home2_seq_stage == 2) {
-    float t2[NUM_SERVOS] = {170.0f, 90.0f, 90.0f, 90.0f, home2_keep_ch15};
-    setCoordinatedTargets(t2);
+    float t1b[NUM_SERVOS] = {90.0f, 90.0f, 90.0f, 90.0f, home2_keep_ch15};
+    setCoordinatedTargets(t1b);
   } else if (home2_seq_stage == 3) {
-    float t3[NUM_SERVOS] = {170.0f, 90.0f, 90.0f, 0.0f, home2_keep_ch15};
-    setCoordinatedTargets(t3);
+    float t2[NUM_SERVOS] = {30.0f, 90.0f, 90.0f, 90.0f, home2_keep_ch15};
+    setCoordinatedTargets(t2);
   } else if (home2_seq_stage == 4) {
-    float t4[NUM_SERVOS] = {170.0f, 90.0f, 180.0f, 0.0f, home2_keep_ch15};
-    setCoordinatedTargets(t4);
+    float t3[NUM_SERVOS] = {30.0f, HOME2_CH3_DEG, 90.0f, 90.0f, home2_keep_ch15};
+    setCoordinatedTargets(t3);
   } else if (home2_seq_stage == 5) {
-    float t5[NUM_SERVOS] = {170.0f, 0.0f, 180.0f, 0.0f, home2_keep_ch15};
+    float t4[NUM_SERVOS] = {30.0f, HOME2_CH3_DEG, 90.0f, 180.0f, home2_keep_ch15};
+    setCoordinatedTargets(t4);
+  } else if (home2_seq_stage == 6) {
+    float t5[NUM_SERVOS] = {30.0f, HOME2_CH3_DEG, 180.0f, 180.0f, home2_keep_ch15};
     setCoordinatedTargets(t5);
+  } else if (home2_seq_stage == 7) {
+    float t6[NUM_SERVOS] = {30.0f, HOME2_CH3_DEG, 180.0f, 180.0f, GRIP_OPEN_DEG};
+    setCoordinatedTargets(t6);
   }
 }
 
-void startHome2Sequence() {
+void startHome2Sequence(bool open_when_done = false) {
   home2_keep_ch15 = constrain(target_deg[4], GRIP_BOX_DEG, GRIP_MAX_DEG);
+  if (open_when_done) home2_open_on_done = true;
   bool already_h2 = (
-    fabsf(current_deg[0] - 170.0f) < 1.0f &&
-    fabsf(current_deg[1] - 0.0f)   < 1.0f &&
-    fabsf(current_deg[2] - 180.0f) < 1.0f &&
-    fabsf(current_deg[3] - 0.0f)   < 1.0f
+    fabsf(current_deg[0] - 30.0f)         < 1.5f &&
+    fabsf(current_deg[1] - HOME2_CH3_DEG) < 1.5f &&
+    fabsf(current_deg[2] - 180.0f)        < 1.5f &&
+    fabsf(current_deg[3] - 180.0f)        < 1.5f
   );
-  bool already_upright_90 = (
+  bool already_home1_90 = (
+    fabsf(current_deg[0] - 90.0f) < 1.5f &&
     fabsf(current_deg[1] - 90.0f) < 1.5f &&
     fabsf(current_deg[2] - 90.0f) < 1.5f &&
     fabsf(current_deg[3] - 90.0f) < 1.5f
   );
   if (already_h2) {
-    home2_seq_stage = 5;
-  } else if (!already_upright_90) {
+    home2_seq_stage = home2_open_on_done ? 7 : 6;
+  } else if (!already_home1_90) {
     home2_seq_stage = 1;
   } else {
-    home2_seq_stage = 2;
+    home2_seq_stage = 3;
   }
   advanceHome2StageTarget();
 }
@@ -385,12 +399,15 @@ void moveToHomePoseSequentialChopped() {
   relaxAllServos();
   servos_relaxed = false;
 
+  writeServoPhaseFine(3, 180.0f, true);
+  current_deg[3] = 180.0f;
+  target_deg[3]  = 180.0f;
   for (int s = 0; s < 56; s++) {
     unsigned long on_ms  = (s < 20) ? 16 : ((s < 40) ? 18 : 22);
     unsigned long off_ms = (s < 20) ? 45 : ((s < 40) ? 28 : 14);
-    pulseChopOne(2, HOME1_DEG[2], on_ms, off_ms);              // CH7 -> 90°
-    if (s >= 5)  pulseChopOne(3, HOME1_DEG[3], on_ms, off_ms); // CH11 -> 90°
-    if (s >= 10) pulseChopOne(1, HOME1_DEG[1], on_ms, off_ms); // CH3 -> 90°
+    pulseChopOne(1, HOME1_DEG[1], on_ms, off_ms);              // CH3 -> 90° nhấc lên trước
+    if (s >= 6)  pulseChopOne(2, HOME1_DEG[2], on_ms, off_ms); // CH7 -> 90°
+    if (s >= 12) pulseChopOne(3, HOME1_DEG[3], on_ms, off_ms); // CH11 -> 90°
   }
   for (int j = 1; j <= 3; j++) {
     writeServoPhaseFine(j, HOME1_DEG[j], true);
@@ -402,15 +419,17 @@ void moveToHomePoseSequentialChopped() {
 
   ultraFineMicroChopToAngle(0, HOME1_DEG[0]); // CH0 -> 90°
   sleepWithImuUpdate(100);
-  ultraFineMicroChopToAngle(4, HOME1_DEG[4]); // CH15 -> 90°
-  sleepWithImuUpdate(100);
+  current_deg[4] = 54.0f;
+  target_deg[4]  = 54.0f;
+  current_vel[4] = 0.0f;
 
-  Serial.println("[DA DEN HOME 1] {90, 90, 90, 90, 90} -> Tam dung 0.6s truoc khi ve HOME 2...");
-  sleepWithImuUpdate(600);
+  Serial.println("[DA DEN HOME 1] {90, 90, 90, 90} -> Tam dung 0.5s truoc khi ve HOME 2...");
+  sleepWithImuUpdate(500);
 
-  Serial.println("[BUOC 2/2: VE HOME 2] Xoay CH0(170) ra mep ngoai -> gap tu tu CH11(0) -> CH7(180) -> CH3(0)...");
+  Serial.println("[BUOC 2/2: VE HOME 2] CH0(30) -> CH3(0) -> CH11(180) -> CH7(180) -> Mo kep CH15(90)...");
   startup_to_home2_active = true;
-  startHome2Sequence();
+  home2_open_on_done = false;
+  startHome2Sequence(true);
   last_update_ms = millis();
 }
 
@@ -439,8 +458,11 @@ void printHelp() {
   Serial.println("  g (hoac gap)  : DONG em tay gap CH15 toi 35.0 do (kep hop, chong chay)");
   Serial.println("  o (hoac mo)   : MO em tay gap CH15 ra 90.0 do (mo het co, chong trat rang)");
   Serial.println("  <ch> <goc>    : Di chuyen muot 1 kenh (co khien FK 3D chong va LiDAR/Cam)");
-  Serial.println("  s             : THA LONG KHAN CAP tat ca servo (ngat xung PWM)");
-  Serial.println("  p             : Xem goc hien tai 5 khop & goc Yaw MPU6050");
+  Serial.println("  on (hoac w)   : BAT tay may & dua muot HOME 1 -> HOME 2 san sang");
+  Serial.println("  off (hoac d)  : TAT tay may an toan (gap ve HOME 2 -> ngat PWM & khoa OFF)");
+  Serial.println("  kill (hoac x) : TAT KHAN CAP 0ms (ngat PWM tai cho & khoa OFF)");
+  Serial.println("  s             : THA LONG TAM THOI tat ca servo (ngat xung PWM)");
+  Serial.println("  p (hoac ?)    : Xem goc hien tai 5 khop, trang thai ON/OFF & goc Yaw MPU6050");
   Serial.println("=================================================================\n");
 }
 
@@ -490,9 +512,60 @@ void handleSerialCommand(String cmd) {
   cmd.trim();
   if (cmd.length() == 0) return;
 
+  if (cmd.equalsIgnoreCase("on") || cmd.equalsIgnoreCase("w")) {
+    arm_power_enabled = true;
+    home2_relax_on_done = false;
+    Serial.println("#INFO,ARM_POWER_ON");
+    if (servos_relaxed) {
+      moveToHomePoseSequentialChopped();
+    } else if (home2_seq_stage == 0) {
+      startHome2Sequence(true);
+    } else {
+      home2_open_on_done = true;
+    }
+    return;
+  }
+
+  if (cmd.equalsIgnoreCase("off") || cmd.equalsIgnoreCase("d")) {
+    arm_power_enabled = false;
+    startup_to_home2_active = false;
+    if (servos_relaxed) {
+      relaxAllServos();
+      Serial.println("#INFO,ARM_POWER_OFF");
+    } else {
+      Serial.println("#INFO,ARM_POWERING_OFF");
+      home2_relax_on_done = true;
+      home2_open_on_done = true;
+      if (home2_seq_stage == 0) {
+        startHome2Sequence(true);
+      }
+    }
+    return;
+  }
+
+  if (cmd.equalsIgnoreCase("kill") || cmd.equalsIgnoreCase("x")) {
+    arm_power_enabled = false;
+    relaxAllServos();
+    Serial.println("#INFO,ARM_POWER_OFF_NOW");
+    return;
+  }
+
+  if (cmd == "?") {
+    Serial.printf("#INFO,ARM_STATE,ENABLED=%d,RELAXED=%d,STAGE=%d\n",
+                  arm_power_enabled ? 1 : 0,
+                  servos_relaxed ? 1 : 0,
+                  (int)home2_seq_stage);
+    return;
+  }
+
   if (cmd.equalsIgnoreCase("s")) {
     relaxAllServos();
     Serial.println(">> [STOP] Da ngat xung PWM - tat ca 5 servo da tha long!");
+    return;
+  }
+
+  if (!arm_power_enabled && !cmd.equalsIgnoreCase("p")) {
+    Serial.println("#WARN,ARM_LOCKED_OFF");
     return;
   }
 
@@ -536,8 +609,9 @@ void handleSerialCommand(String cmd) {
       moveToHomePoseSequentialChopped();
     } else {
       startup_to_home2_active = false;
-      startHome2Sequence();
-      Serial.printf(">> [HOME 2] CH0(170) -> CH15(giu %.0fd) -> CH11(0) -> CH7(180) -> CH3(0)...\n",
+      home2_open_on_done = false;
+      startHome2Sequence(true);
+      Serial.printf(">> [HOME 2] HOME1 -> CH0(30) -> CH3(0) -> CH11(180) -> CH7(180) (giu CH15=%.0fd) -> Mo CH15(90)...\n",
                     home2_keep_ch15);
     }
     return;
@@ -670,6 +744,7 @@ void loop() {
     float eff_tgt[NUM_SERVOS];
     for (int i = 0; i < NUM_SERVOS; i++) eff_tgt[i] = target_deg[i];
 
+    if (home2_seq_stage == 0) {
     float cx, cy, cz, cr;
     float tx, ty, tz, tr;
     computeTcpXYZr(current_deg[0], current_deg[1], current_deg[2], current_deg[3], cx, cy, cz, cr);
@@ -768,6 +843,7 @@ void loop() {
         }
       }
     }
+    }
 
     // Nội suy vận tốc đồng bộ trực tiếp theo quãng đường còn lại + Giới hạn gia tốc 28 deg/s^2
     float max_rem = 1.0f;
@@ -806,7 +882,8 @@ void loop() {
       }
     }
 
-    if (!isArmPose3DSafe(next_deg[0], next_deg[1], next_deg[2], next_deg[3]) &&
+    if (home2_seq_stage == 0 &&
+        !isArmPose3DSafe(next_deg[0], next_deg[1], next_deg[2], next_deg[3]) &&
         isArmPose3DSafe(current_deg[0], current_deg[1], current_deg[2], current_deg[3])) {
       next_deg[0] = current_deg[0];
       current_vel[0] = 0.0f;
@@ -830,22 +907,33 @@ void loop() {
     }
 
     if (home2_seq_stage > 0) {
+      uint8_t last_stage = home2_open_on_done ? 7 : 6;
       bool stage_done = true;
-      for (int i = 0; i < NUM_SERVOS; i++) {
+      int check_n = (home2_open_on_done && home2_seq_stage < 7) ? 4 : NUM_SERVOS;
+      for (int i = 0; i < check_n; i++) {
         if (fabsf(current_deg[i] - target_deg[i]) > 0.30f) {
           stage_done = false;
           break;
         }
       }
       if (stage_done) {
-        if (home2_seq_stage < 5) {
+        if (home2_seq_stage < last_stage) {
           home2_seq_stage++;
           advanceHome2StageTarget();
         } else {
+          bool cut_power_after_h2 = home2_relax_on_done;
           home2_seq_stage = 0;
+          home2_open_on_done = false;
+          home2_relax_on_done = false;
           startup_to_home2_active = false;
-          Serial.printf("[HOAN TAT HOME 2] {0:170, 3:0, 7:180, 11:0, 15:%.0f} an toan 100%%!\n",
-                        current_deg[4]);
+          if (cut_power_after_h2) {
+            relaxAllServos();
+            arm_power_enabled = false;
+            Serial.println("#INFO,ARM_POWER_OFF");
+          } else {
+            Serial.printf("[HOAN TAT HOME 2] {0:30, 3:8, 7:180, 11:180, 15:%.0f} an toan 100%%!\n",
+                          current_deg[4]);
+          }
         }
       }
     }
